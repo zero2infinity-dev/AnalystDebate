@@ -360,3 +360,16 @@ def test_follow_ups_need_a_finished_debate(home, monkeypatch):
 def test_commands_that_make_no_sense(monkeypatch, args):
     with pytest.raises(SystemExit):
         run(monkeypatch, FakeLLM(), *args)
+
+
+def test_calls_go_one_by_one_when_money_is_short():
+    client = StubClient(stop="end_turn")
+    llm = models.Claude(client)
+    assert llm.at_once(4, 1000, "medium") == 4
+    llm.limit = 0.25
+    assert llm.at_once(4, 1000, "medium") == 2
+    llm.limit = 0.01
+    assert llm.at_once(4, 1000, "medium") == 1  # and that one is refused before it is sent
+    with pytest.raises(models.BudgetReached):
+        debate.debate(SHEET, llm, say=lambda *_: None)
+    assert not client.sent

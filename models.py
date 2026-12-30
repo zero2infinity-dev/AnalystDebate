@@ -53,6 +53,16 @@ class Meter:
         """What each of `calls` calls made at the same time may spend, or None for no limit."""
         return None if self.limit is None else max(0.0, self.limit - self.spent) / calls
 
+    def at_once(self, calls, chars, effort):
+        """How many of these calls to make together. Fewer when money is short, so that more of the budget can be used."""
+        for n in range(calls, 1, -1):
+            try:
+                self.max_tokens(chars, effort, self.share(n))
+                return n
+            except BudgetReached:
+                pass
+        return 1
+
     def max_tokens(self, chars, effort, allowance):
         """The longest answer the allowance pays for. Stops the run if that is too short to be useful."""
         if allowance is None:

@@ -88,33 +88,47 @@ class Checker:
         bad = [n.text for n in numbers(expr) if not trivial(n) and n.value not in CONSTANTS
                and not matches(n, self.sheet | self.sums | self.free)]
         if bad:
-            flags.append(("UNSUPPORTED", f"{m[0]}: {', '.join(bad)} not on the sheet"))
+            flags.append(("UNSUPPORTED", f"{m[0]}: {', '.join(bad)} not on the sheet", m.span()))
         try:
             result = evaluate(NUM.sub(lambda n: repr(parse(n).value), expr))
             shown_num = numbers(shown)[0]
         except (ValueError, SyntaxError, ZeroDivisionError, IndexError):
-            flags.append(("BAD_CALC", f"{m[0]}: could not be checked"))
+            flags.append(("BAD_CALC", f"{m[0]}: could not be checked", m.span()))
             return
         options = [result, result * 100] if shown_num.pct else [result]
         if not any(abs(shown_num.value - abs(r)) <= shown_num.tol * 1.02 + 1e-9 for r in options):
-            flags.append(("BAD_CALC", f"{m[0]}: works out to {result:,.4g}"))
+            flags.append(("BAD_CALC", f"{m[0]}: works out to {result:,.4g}", m.span()))
         elif not bad:
             self.sums.add((shown_num.value, shown_num.pct))
 
     def check(self, speech):
+        """Returns [{kind, detail, span}]; the span is where in the speech the sentence or sum is."""
         flags = []
-        text = CALC.sub(lambda m: self._calc(m, flags) or " ", speech)
-        for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
-            cited = CITE.findall(sentence)
-            flags += [("UNKNOWN_FACT", f"{c} is not on the sheet") for c in cited if c not in self.facts]
-            under_cite = set().union(*(self.facts.get(c, set()) for c in cited))
-            for n in numbers(sentence):
-                if trivial(n) or matches(n, under_cite | self.sums | self.free):
-                    continue
-                if not matches(n, self.sheet):
-                    flags.append(("UNSUPPORTED", f"{n.text}: not on the sheet"))
-                elif cited:
-                    flags.append(("MISCITED", f"{n.text}: on the sheet, but not under {', '.join(cited)}"))
-                else:
-                    flags.append(("UNCITED", f"{n.text}: on the sheet, but no fact cited"))
-        return [{"kind": k, "detail": d} for k, d in dict.fromkeys(flags)]
+
+        def blank(m):
+            self._calc(m, flags)
+            return " " * len(m[0])  # the same length, so that positions still match the speech
+
+        text, start = CALC.sub(blank, speech), 0
+        for gap in [*re.finditer(r"(?<=[.!?])\s+|\n+", text), None]:
+            end = gap.start() if gap else len(text)
+            self._sentence(text[start:end], (start, end), flags)
+            start = gap.end() if gap else end
+        first = {}
+        for kind, detail, span in flags:
+            first.setdefault((kind, detail), span)
+        return [{"kind": k, "detail": d, "span": list(span)} for (k, d), span in first.items()]
+
+    def _sentence(self, sentence, span, flags):
+        cited = CITE.findall(sentence)
+        flags += [("UNKNOWN_FACT", f"{c} is not on the sheet", span) for c in cited if c not in self.facts]
+        under_cite = set().union(*(self.facts.get(c, set()) for c in cited))
+        for n in numbers(sentence):
+            if trivial(n) or matches(n, under_cite | self.sums | self.free):
+                continue
+            if not matches(n, self.sheet):
+                flags.append(("UNSUPPORTED", f"{n.text}: not on the sheet", span))
+            elif cited:
+                flags.append(("MISCITED", f"{n.text}: on the sheet, but not under {', '.join(cited)}", span))
+            else:
+                flags.append(("UNCITED", f"{n.text}: on the sheet, but no fact cited", span))

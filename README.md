@@ -17,8 +17,8 @@ whether the stock will beat SPY over 3, 6 and 12 months. Every number is checked
     python debate.py AAPL                 # the whole thing
     python -m pytest                      # no API calls
 
-Each debate is 18 model calls: 16 speeches, the judge, and one forecast made from the fact sheet alone, to compare with.
-`--no-baseline` skips that last one. `--judges 3` asks three judges, averages their forecasts and shows how far apart they were.
+Each debate is up to 19 model calls: one to pick quotes from filings, 16 speeches, the judge, and one forecast made from the
+fact sheet alone, to compare with. `--no-baseline` skips that last one. `--judges 3` asks three judges, averages their forecasts and shows how far apart they were.
 
 ## Debate a watchlist
 
@@ -99,7 +99,9 @@ All five agents use the same model, and each verdict is logged with its name. Co
 
 ## What you get
 
-- `runs/<ticker>-<time>/transcript.md`: the page to publish. `debate.json` beside it has everything as data.
+- `runs/<ticker>-<time>/transcript.html`: the page to publish. One file that needs nothing else, works on a phone, and shows the fact
+  behind each ID when you tap it. Fact-check flags sit beside the sentence they are about.
+- `transcript.md` beside it is the same debate as Markdown, and `debate.json` has everything as data.
 - `verdicts.jsonl`: one line per real debate, with both starting prices, the forecasts and the dates to check them. Keep this file safe.
 - `results.jsonl`: what happened, one line per scored forecast.
 
@@ -109,8 +111,9 @@ All five agents use the same model, and each verdict is logged with its name. Co
 - `factsheet.py`: what goes on the sheet.
 - `filings.py`: what is read from filings, and how quotes are picked and checked.
 - `factcheck.py`: number checks. Flags: `UNSUPPORTED`, `MISCITED`, `UNCITED`, `BAD_CALC`, `UNKNOWN_FACT`.
-- `debate.py`: the running order, the transcript, saving and resuming.
+- `debate.py`: the commands, the running order, the transcript, saving and resuming.
 - `score.py`: scoring past forecasts.
+- `page.py`: the web page.
 - `models.py`: the providers, prices and budget.
 
 ## Limits

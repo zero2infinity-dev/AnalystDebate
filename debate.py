@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 
 import factsheet
 import filings
+import page
 import score
 from factcheck import Checker
 from models import CHARS_PER_TOKEN, BudgetReached, Claude, connect  # noqa: F401
@@ -101,6 +102,18 @@ def finished(state):
     return bool(state["verdict"] and (state["baseline"] or not state["options"]["baseline"]))
 
 
+def in_batches(llm, jobs, work, chars, effort):
+    """Run work(job, allowance) for every job, as many at a time as the budget allows."""
+    jobs = list(jobs)
+    while jobs:
+        n = llm.at_once(len(jobs), chars, effort)
+        batch, jobs, allowance = jobs[:n], jobs[n:], llm.share(n)
+        with ThreadPoolExecutor(n) as pool:
+            calls = [pool.submit(work, job, allowance) for job in batch]
+        for c in calls:
+            c.result()  # raises if that call failed; the others are already saved
+
+
 def debate(sheet, llm, say=print, state=None, save=lambda: None):
     """Fills in `state`, calling `save` after every answer, and skips whatever `state` already holds."""
     state = state or new_state(sheet, llm.model)
@@ -129,9 +142,8 @@ def debate(sheet, llm, say=print, state=None, save=lambda: None):
         say(f"\n=== {name} ===")
         so_far = f"The debate so far:\n\n{as_text(speeches)}\n\n" if speeches else ""
         todo = [role for role in ROLES if role not in pending]
-        allowance = llm.share(len(todo) or 1)
 
-        def speak(role):
+        def speak(role, allowance):
             system = [{"type": "text", "text": shared, "cache_control": {"type": "ephemeral"}},
                       {"type": "text", "text": ROLES[role]}]
             text = llm.ask(system, f"{so_far}{name}. {task}", "medium", allowance=allowance)
@@ -139,11 +151,8 @@ def debate(sheet, llm, say=print, state=None, save=lambda: None):
                 pending[role] = text
                 save()
 
-        # All four speak at once, seeing only earlier rounds, so nobody gains from going last.
-        with ThreadPoolExecutor(len(ROLES)) as pool:
-            calls = [pool.submit(speak, role) for role in todo]
-        for c in calls:
-            c.result()  # raises if that call failed; the others are already saved
+        # Each sees only earlier rounds, so nobody gains from going last.
+        in_batches(llm, todo, speak, len(shared) + len(so_far) + 1000, "medium")
         for role in ROLES:
             text = pending[role]
             flags = checker.check(text)
@@ -159,12 +168,11 @@ def debate(sheet, llm, say=print, state=None, save=lambda: None):
         say("\n=== Judge ===")
         flags = [f"- {s['speaker']}, {s['round']}: {f['kind']} {f['detail']}" for s in speeches for f in s["flags"]]
         todo = state["options"]["judges"] - len(state["verdicts"])
-        allowance = llm.share(todo or 1)
         previous = state["previous"]
         # The judge is told what to look for, but not the earlier forecast, which could pull this one towards it.
         trigger = "\n\n" + TRIGGER.format(**previous) if previous else ""
 
-        def judge(_):
+        def judge(_, allowance):
             verdict = llm.ask(
                 JUDGE,
                 f"{fact_sheet}\n\n{as_text(speeches)}\n\n"
@@ -174,10 +182,7 @@ def debate(sheet, llm, say=print, state=None, save=lambda: None):
                 state["verdicts"].append(verdict.model_dump())
                 save()
 
-        with ThreadPoolExecutor(4) as pool:
-            calls = [pool.submit(judge, i) for i in range(todo)]
-        for c in calls:
-            c.result()
+        in_batches(llm, range(todo), judge, len(JUDGE) + len(fact_sheet) + len(as_text(speeches)) + 5000, "high")
         state["verdict"] = combine(state["verdicts"])
         save()
 
@@ -452,6 +457,7 @@ def logged(folder):
 
 def publish(folder, state):
     (folder / "transcript.md").write_text(transcript(state))
+    (folder / "transcript.html").write_text(page.render(state, call(state["verdict"])[0], MONTHS, ROLES), encoding="utf-8")
 
 
 def run_debate(folder, state, llm):
@@ -479,7 +485,7 @@ def run_debate(folder, state, llm):
           f"{' '.join(forecast_lines(sheet, verdict, state['baseline']))}\n\n{verdict['reasoning']}\n\n{scores_table(verdict)}")
     if state["previous"]:
         print("\n" + "\n\n".join(update_lines(state)))
-    print(f"\nTranscript: {folder / 'transcript.md'}")
+    print(f"\nWeb page: {folder / 'transcript.html'}\nTranscript: {folder / 'transcript.md'}")
     print(f"API cost: about ${state['cost']:.2f}" if state["cost"] is not None
           else f"API cost: see your provider's dashboard ({state['model']})")
 
@@ -504,7 +510,7 @@ def run_all(states, failed, llm):
         print(f"\n\n##### {ticker} #####")
         try:
             run_debate(folder, state, llm)
-            rows.append((ticker, state, f"{folder.name}/transcript.md"))
+            rows.append((ticker, state, f"{folder.name}/transcript.html"))
         except (Exception, KeyboardInterrupt) as e:
             why = "stopped" if isinstance(e, KeyboardInterrupt) else explain(e)
             if why is None:
@@ -513,11 +519,11 @@ def run_all(states, failed, llm):
             rows.append((ticker, None, f"--resume {folder.name}"))
             if not isinstance(e, RuntimeError) or isinstance(e, BudgetReached):
                 stop = why
-    page = (f"# Ranked by the chance of beating {states[0]['sheet']['benchmark']['ticker']} over 12 months\n\n{ranking(rows)}\n\n"
+    table = (f"# Ranked by the chance of beating {states[0]['sheet']['benchmark']['ticker']} over 12 months\n\n{ranking(rows)}\n\n"
             "The forecasts are by AI agents. This is not investment advice.\n")
     path = RUNS / f"watchlist-{datetime.now():%Y%m%d-%H%M%S}.md"
-    path.write_text(page)
-    print(f"\n\n{page}\nSaved: {path}")
+    path.write_text(table)
+    print(f"\n\n{table}\nSaved: {path}")
     if llm.cost() is not None:
         print(f"API cost in all: about ${llm.cost():.2f}")
     if stop:
@@ -550,7 +556,7 @@ def follow_up(folder, question, llm):
     print(f"\n{role.upper()}: {text}")
     if flags:
         print(flag_lines(flags))
-    print(f"\nAdded to {folder / 'transcript.md'}" + (f"\nAPI cost: about ${llm.cost():.2f}" if llm.cost() is not None else ""))
+    print(f"\nAdded to {folder / 'transcript.html'}" + (f"\nAPI cost: about ${llm.cost():.2f}" if llm.cost() is not None else ""))
 
 
 def main():
@@ -580,9 +586,9 @@ def main():
     ask = input if sys.stdin.isatty() and not a.yes else None
 
     if a.score:
-        page = score.report(*score.score(score.read(LOG), RESULTS))
-        (HERE / "track-record.md").write_text(page)
-        print(page)
+        record = score.report(*score.score(score.read(LOG), RESULTS))
+        (HERE / "track-record.md").write_text(record)
+        print(record)
     elif a.ask:
         folder, llm = find_run(a.ask[0]), connect()
         if a.budget:

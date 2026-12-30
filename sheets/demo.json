@@ -1,0 +1,229 @@
+{
+ "ticker": "DEMO",
+ "name": "Demo Tools (invented)",
+ "as_of": "2026-12-29",
+ "fictional": true,
+ "price": 84.2,
+ "benchmark": {
+  "ticker": "SPY",
+  "price": 600.0
+ },
+ "facts": [
+  {
+   "id": "F1",
+   "label": "Share price",
+   "value": 84.2,
+   "unit": "USD",
+   "source": "demo",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F2",
+   "label": "50-day average price",
+   "value": 88.1,
+   "unit": "USD",
+   "source": "demo",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F3",
+   "label": "200-day average price",
+   "value": 79.55,
+   "unit": "USD",
+   "source": "demo",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F4",
+   "label": "DEMO 3-month total return",
+   "value": -6.8,
+   "unit": "%",
+   "source": "demo",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F5",
+   "label": "DEMO 12-month total return",
+   "value": 31.4,
+   "unit": "%",
+   "source": "demo",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F6",
+   "label": "Revenue, year to 2026-09-30",
+   "value": 4850000000.0,
+   "unit": "USD",
+   "source": "demo 10-K",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F7",
+   "label": "Revenue, year to 2025-09-30",
+   "value": 4310000000.0,
+   "unit": "USD",
+   "source": "demo 10-K",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F8",
+   "label": "Revenue, year to 2024-09-30",
+   "value": 4020000000.0,
+   "unit": "USD",
+   "source": "demo 10-K",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F9",
+   "label": "Net income, year to 2026-09-30",
+   "value": 612000000.0,
+   "unit": "USD",
+   "source": "demo 10-K",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F10",
+   "label": "Net income, year to 2025-09-30",
+   "value": 588000000.0,
+   "unit": "USD",
+   "source": "demo 10-K",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F11",
+   "label": "Operating cash flow, year to 2026-09-30",
+   "value": 905000000.0,
+   "unit": "USD",
+   "source": "demo 10-K",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F12",
+   "label": "Capital spending, year to 2026-09-30",
+   "value": 310000000.0,
+   "unit": "USD",
+   "source": "demo 10-K",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F13",
+   "label": "Market value",
+   "value": 17682000000.0,
+   "unit": "USD",
+   "source": "demo",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F14",
+   "label": "Price / trailing earnings",
+   "value": 28.9,
+   "unit": "x",
+   "source": "demo",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F15",
+   "label": "Operating margin",
+   "value": 17.4,
+   "unit": "%",
+   "source": "demo",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F16",
+   "label": "Operating margin a year earlier",
+   "value": 18.6,
+   "unit": "%",
+   "source": "demo",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F17",
+   "label": "Cash",
+   "value": 640000000.0,
+   "unit": "USD",
+   "source": "demo",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F18",
+   "label": "Total debt",
+   "value": 2100000000.0,
+   "unit": "USD",
+   "source": "demo",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F19",
+   "label": "DEMO volatility, annualised, past year",
+   "value": 34.2,
+   "unit": "%",
+   "source": "demo",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F20",
+   "label": "DEMO largest fall from a peak, past year",
+   "value": -22.7,
+   "unit": "%",
+   "source": "demo",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F21",
+   "label": "SPY 3-month total return",
+   "value": 3.2,
+   "unit": "%",
+   "source": "demo",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F22",
+   "label": "SPY 12-month total return",
+   "value": 14.9,
+   "unit": "%",
+   "source": "demo",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F23",
+   "label": "SPY volatility, annualised, past year",
+   "value": 15.8,
+   "unit": "%",
+   "source": "demo",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F24",
+   "label": "Filing 10-K",
+   "value": "One customer accounted for 19% of revenue, up from 14% a year earlier",
+   "unit": "",
+   "source": "demo 10-K",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F25",
+   "label": "Filing 8-K",
+   "value": "Chief financial officer to leave in March; no successor named",
+   "unit": "",
+   "source": "demo 8-K",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F26",
+   "label": "Headline",
+   "value": "Demo Tools wins five-year factory automation contract, value undisclosed",
+   "unit": "",
+   "source": "demo news",
+   "as_of": "2026-12-29"
+  },
+  {
+   "id": "F27",
+   "label": "Headline",
+   "value": "Rival cuts prices on entry-level robots",
+   "unit": "",
+   "source": "demo news",
+   "as_of": "2026-12-29"
+  }
+ ]
+}

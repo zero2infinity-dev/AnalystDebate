@@ -141,3 +141,66 @@ def test_full_debate_through_the_real_sdk_against_a_stub_server():
     page = debate.transcript(SHEET, speeches, v)
     assert "BEATS the benchmark, 60% confidence" in page and "invented" in page and "Fine / good" in page
     assert claude.cost() == pytest.approx(17 * (1000 * 4 + 100 * 20) / 1e6)
+
+
+class FakeProvider:
+    def __init__(self, *answers):
+        self.answers, self.requests = list(answers), []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(handler):
+                body = json.loads(handler.rfile.read(int(handler.headers["content-length"])))
+                self.requests.append((handler.path, handler.headers["authorization"], body))
+                text, reason = self.answers.pop(0)
+                data = json.dumps({"id": "1", "object": "chat.completion", "created": 1, "model": body["model"], "choices": [
+                    {"index": 0, "finish_reason": reason, "message": {"role": "assistant", "content": text}}]}).encode()
+                handler.send_response(200)
+                handler.send_header("content-type", "application/json")
+                handler.send_header("content-length", str(len(data)))
+                handler.end_headers()
+                handler.wfile.write(data)
+
+            def log_message(handler, *a):
+                pass
+
+        self.server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.env = {"DEBATE_BASE_URL": f"http://127.0.0.1:{self.server.server_port}/v1",
+                    "DEBATE_MODEL": "other-model", "DEBATE_API_KEY": "other-key"}
+
+
+SCORE = {"evidence": 6, "logic": 7, "accuracy": 8, "comment": "Fine"}
+VERDICT = json.dumps({**{r: SCORE for r in ("bull", "bear", "quant", "skeptic")}, "prob_beats_3m": 0.45, "prob_beats_6m": 0.5,
+                      "prob_beats_12m": 0.6, "reasoning": "Because.", "would_change_my_mind": "A new CFO."})
+
+
+def test_full_debate_on_another_provider():
+    fake = FakeProvider(*[("<think>hmm</think>Revenue was $4.85B [F6].", "stop")] * 16,
+                        ("not json", "stop"), (f"```json\n{VERDICT}\n```", "stop"))
+    llm = debate.connect(fake.env)
+    speeches, v = debate.debate(SHEET, llm, say=lambda *_: None)
+    fake.server.shutdown()
+    assert len(fake.requests) == 18  # 16 speeches, and the judge asked twice
+    assert {(path, auth, body["model"]) for path, auth, body in fake.requests} == {
+        ("/v1/chat/completions", "Bearer other-key", "other-model")}
+    assert "You are the BULL" in "".join(b["messages"][0]["content"] for _, _, b in fake.requests[:4])
+    assert speeches[0]["text"] == "Revenue was $4.85B [F6]."
+    assert v["prob_beats_12m"] == 0.6 and llm.cost() is None
+
+
+@pytest.mark.parametrize("answers, message", [
+    ([("cut off", "length")], "length"), ([("nope", "stop")] * 2, "valid verdict")])
+def test_unusable_answers_from_another_provider_stop_the_debate(answers, message):
+    fake = FakeProvider(*answers)
+    with pytest.raises(RuntimeError, match=message):
+        debate.connect(fake.env).ask("system", "text", "high", debate.Verdict)
+    fake.server.shutdown()
+
+
+def test_settings(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    assert debate.connect({}).model == debate.DEFAULT_MODEL
+    assert debate.connect({"DEBATE_MODEL": "claude-other"}).model == "claude-other"
+    for bad in ({"DEBATE_API_KEY": "k"}, {"DEBATE_BASE_URL": "http://x"}, {"DEBATE_BASE_URL": "http://x", "DEBATE_MODEL": "m"}):
+        with pytest.raises(RuntimeError):
+            debate.connect(bad)

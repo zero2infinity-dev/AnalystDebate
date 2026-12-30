@@ -17,7 +17,29 @@ whether the stock will beat SPY over 3, 6 and 12 months. Every number is checked
     python debate.py AAPL                 # the whole thing
     python -m pytest                      # no API calls
 
-Each debate is 17 Claude calls. The cost is printed at the end.
+Each debate is 17 model calls. With the default model, the cost is printed at the end.
+
+## Use another model
+
+Set these in the terminal before you run a debate:
+
+    export DEBATE_BASE_URL=https://openrouter.ai/api/v1
+    export DEBATE_MODEL=...      # the model ID, exactly as the provider writes it
+    export DEBATE_API_KEY=...    # that provider's key; never commit it
+
+This works with providers that offer an OpenAI-style chat completions API:
+
+| Provider | DEBATE_BASE_URL |
+|---|---|
+| OpenAI | `https://api.openai.com/v1` |
+| OpenRouter | `https://openrouter.ai/api/v1` |
+| Google Gemini | `https://generativelanguage.googleapis.com/v1beta/openai/` |
+| Ollama, on your computer | `http://localhost:11434/v1` (any text works as the key) |
+
+To go back to Claude, `unset DEBATE_BASE_URL DEBATE_MODEL DEBATE_API_KEY`. To use a different Claude model, set only `DEBATE_MODEL`;
+the key is still `ANTHROPIC_API_KEY`. The model must accept the effort setting.
+
+All five agents use the same model, and each verdict is logged with its name. Compare track records per model.
 
 ## What you get
 
@@ -37,4 +59,4 @@ Each debate is 17 Claude calls. The cost is printed at the end.
 - Filings are listed by type and date. Their text is not read yet.
 - US-dollar listings only. Banks and foreign filers may have gaps in the SEC accounts.
 - Yahoo sometimes refuses requests. The sheet is then built from what is left, with a warning.
-- Uses Claude Opus 5.6, which needs 30-day data retention on your API account.
+- The default model is Claude Opus 5.6, which needs 30-day data retention on your API account.

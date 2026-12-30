@@ -16,7 +16,7 @@ import models  # noqa: E402
 SHEET = json.loads((ROOT / "sheets/demo.json").read_text())
 REAL = {**SHEET, "fictional": False, "ticker": "ACME", "name": "Acme Inc."}
 PRICES = {"input": 1.0, "cache_write": 1.0, "cache_read": 1.0, "output": 10.0}
-OPTIONS = {"judges": 1, "baseline": True}
+OPTIONS = {"judges": 1, "baseline": True, "filings": False}
 SCORE = {"evidence": 6, "logic": 7, "accuracy": 8, "comment": "Fine"}
 
 
@@ -43,6 +43,8 @@ class FakeLLM(models.Meter):
         if allowance is not None and allowance < self.each:
             raise models.BudgetReached("Stopped at the budget")
         self.charge(self.each)
+        if schema and "quotes" in schema.model_fields:
+            return schema.model_validate({"quotes": self.changes.get("quotes", [])})
         return answer(schema, **self.changes) if schema else self.text
 
 

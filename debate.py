@@ -2,6 +2,7 @@
 
   python debate.py AAPL                 fetch data, then debate
   python debate.py AAPL --budget 2      stop before spending more than $2
+  python debate.py AAPL --peers MSFT,GOOGL   put these companies on the sheet to compare with
   python debate.py AAPL --fetch-only    just save the fact sheet, to read or edit first
   python debate.py sheets/demo.json     debate a saved sheet
   python debate.py --resume RUN         carry on with a debate that stopped
@@ -21,6 +22,7 @@ import openai
 from pydantic import BaseModel, Field
 
 import factsheet
+import filings
 import score
 from factcheck import Checker
 from models import CHARS_PER_TOKEN, BudgetReached, Claude, connect  # noqa: F401
@@ -80,7 +82,8 @@ def as_text(speeches):
 
 
 def new_state(sheet, model, judges=1, baseline=False):
-    return {"model": model, "sheet": sheet, "options": {"judges": judges, "baseline": baseline}, "speeches": [], "pending": {},
+    options = {"judges": judges, "baseline": baseline, "filings": bool(sheet.get("documents"))}
+    return {"model": model, "sheet": sheet, "options": options, "speeches": [], "pending": {},
             "verdicts": [], "verdict": None, "baseline": None, "cost": 0}
 
 
@@ -91,6 +94,21 @@ def finished(state):
 def debate(sheet, llm, say=print, state=None, save=lambda: None):
     """Fills in `state`, calling `save` after every answer, and skips whatever `state` already holds."""
     state = state or new_state(sheet, llm.model)
+    if sheet.get("documents"):
+        say("\n=== Reading the filings ===")
+        try:
+            sheet = filings.add_quotes(sheet, llm)
+        except BudgetReached:
+            raise
+        except RuntimeError as e:  # no usable answer: the debate can go on without quotes
+            say(f"No quotes: {e}")
+            sheet = {k: v for k, v in sheet.items() if k != "documents"}
+            sheet["missing"] = [*sheet.get("missing", []), "quotes from the filings"]
+        state["sheet"] = sheet
+        for f in sheet["facts"]:
+            if f["label"].startswith("Quote on "):
+                say(f"[{f['id']}] {f['label']}: {f['value']} ({f['source']}, {f['as_of']})")
+        save()
     speeches, pending = state["speeches"], state["pending"]
     shared = f"{HOUSE_RULES}\n\n<fact_sheet>\n{factsheet.render(sheet)}\n</fact_sheet>"
     checker, lock = Checker(sheet["facts"]), threading.Lock()
@@ -204,7 +222,8 @@ def transcript(state):
         if s["flags"]:
             out.append("\n".join(f"> Fact check: {f['kind'].replace('_', ' ').lower()}. {f['detail']}" for f in s["flags"]))
     out.append("## Fact sheet\n\n" + "\n".join(
-        f"- **{f['id']}** {f['label']}: {factsheet.show(f['value'], f['unit'])} ({f['source']}, {f['as_of']})" for f in sheet["facts"]))
+        f"- **{f['id']}** {f['label']}: {factsheet.show(f['value'], f['unit'])} "
+        + (f"([{f['source']}]({f['url']}), {f['as_of']})" if f.get("url") else f"({f['source']}, {f['as_of']})") for f in sheet["facts"]))
     if sheet.get("missing"):
         out.append("**Not available:** " + "; ".join(sheet["missing"]) + ".")
     return "\n\n".join(out) + "\n"
@@ -242,6 +261,9 @@ def rough_cost(sheet, llm, options):
         total += n * (fixed * p["cache_read" if i else "cache_write"] + i * n * speech * p["input"] + 1500 * p["output"])
     total += options["judges"] * ((fixed + len(ROUNDS) * n * speech) * p["input"] + 4000 * p["output"])
     total += options["baseline"] * (fixed * p["input"] + 4000 * p["output"])
+    text = sum(len(p) for d in sheet.get("documents", []) for p in d["paragraphs"])
+    if text:
+        total += text / CHARS_PER_TOKEN * p["input"] + 2500 * p["output"]
     return total / 1e6
 
 
@@ -298,10 +320,13 @@ def set_budget(llm, budget, expected, source, ask=None):
             sys.exit("Nothing was spent.")
 
 
-def load_sheet(stock):
+def load_sheet(stock, peers="", read_filings=True):
     if stock.endswith(".json"):
-        return json.loads(Path(stock).read_text())
-    sheet = factsheet.fetch(stock)
+        if peers:
+            raise LookupError("--peers needs a ticker: a saved sheet is used as it is")
+        sheet = json.loads(Path(stock).read_text())
+        return sheet if read_filings else {k: v for k, v in sheet.items() if k != "documents"}
+    sheet = factsheet.fetch(stock, peers, read_filings)
     path = HERE / "sheets" / f"{sheet['ticker']}-{sheet['as_of']}.json"
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps(sheet, indent=1))
@@ -379,6 +404,8 @@ def main():
     ap.add_argument("--yes", action="store_true", help="ask nothing")
     ap.add_argument("--fetch-only", action="store_true", help="save the fact sheet and stop")
     ap.add_argument("--drop", metavar="F27,F31", default="", help="leave these facts off the sheet")
+    ap.add_argument("--peers", metavar="MSFT,GOOGL", default="", help=f"up to {factsheet.MAX_PEERS} companies to compare with")
+    ap.add_argument("--no-filings", action="store_true", help="skip quotes from the latest filings, which take one more model call")
     ap.add_argument("--resume", metavar="RUN", help="finish a debate that stopped; RUN is its folder in runs/")
     ap.add_argument("--judges", type=int, choices=range(1, 6), default=1, metavar="N",
                     help="ask 1 to 5 judges and average their forecasts, to see how settled the verdict is")
@@ -408,11 +435,13 @@ def main():
     llm = None if a.fetch_only else connect()  # before fetching, so bad settings fail at once
     if llm and a.budget and not llm.prices:
         set_budget(llm, a.budget, None, None)
-    sheet = load_sheet(a.stock)
+    sheet = load_sheet(a.stock, a.peers, not a.no_filings)
     if a.drop:
         sheet = factsheet.drop(sheet, a.drop.split(","))
     if a.fetch_only:
         print(factsheet.render(sheet))
+        if sheet.get("documents"):
+            print("Quotes will be picked from: " + ", ".join(f"{d['form']} filed {d['filed']}" for d in sheet["documents"]))
         return
     state = new_state(sheet, llm.model, a.judges, not a.no_baseline)
     set_budget(llm, a.budget, *(expected_cost(sheet, llm, state["options"]) if llm.prices else (None, None)), ask)

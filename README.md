@@ -45,7 +45,15 @@ Before a debate starts, the app shows what it expects to cost and asks for a bud
 
 ## Choose what goes on the sheet
 
-    python debate.py AAPL --drop F27,F31  # leave out facts, such as headlines that don't matter
+    python debate.py AAPL --peers MSFT,GOOGL   # compare with up to four companies you choose
+    python debate.py AAPL --drop F27,F31       # leave out facts, such as headlines that don't matter
+    python debate.py AAPL --no-filings         # skip the quotes from filings
+
+Besides prices, ratios and accounts, the sheet has the next results date, analysts' forecasts and how they have changed, recent
+earnings surprises, insider dealing, and the return of the fund that tracks the company's sector.
+
+It also quotes the latest 10-K or 10-Q and the latest results release. The model picks the passages, which is one more call, and
+code checks that each one is in the filing word for word and widens it to whole sentences. Each quote links to its filing.
 
 The sheet ends with a list of what could not be found, so that the analysts and the readers both see the gaps.
 
@@ -81,6 +89,7 @@ All five agents use the same model, and each verdict is logged with its name. Co
 
 - `prompts.py`: the characters, house rules, rounds and judge.
 - `factsheet.py`: what goes on the sheet.
+- `filings.py`: what is read from filings, and how quotes are picked and checked.
 - `factcheck.py`: number checks. Flags: `UNSUPPORTED`, `MISCITED`, `UNCITED`, `BAD_CALC`, `UNKNOWN_FACT`.
 - `debate.py`: the running order, the transcript, saving and resuming.
 - `score.py`: scoring past forecasts.
@@ -89,7 +98,7 @@ All five agents use the same model, and each verdict is logged with its name. Co
 ## Limits
 
 - The checker reads numbers only. It cannot tell "rose" from "fell", or spot a false claim with no figure in it; the judge is told to.
-- Filings are listed by type and date. Their text is not read yet.
+- Only the most telling paragraphs of two filings are read, about 30,000 characters of each. Tables are skipped. Other filings are listed by type and date.
 - US-dollar listings only. Banks and foreign filers may have gaps in the SEC accounts.
 - Yahoo sometimes refuses requests. The sheet is then built from what is left, with a warning.
 - The default model is Claude Opus 5.6, which needs 30-day data retention on your API account.

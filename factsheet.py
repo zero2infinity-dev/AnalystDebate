@@ -6,6 +6,8 @@ import sys
 import urllib.request
 from datetime import date
 
+import filings
+
 BENCHMARK = "SPY"
 
 # yfinance `info` key -> label, unit, multiplier
@@ -24,6 +26,12 @@ RATIOS = {
     "beta": ("Beta", "", 1),
     "shortPercentOfFloat": ("Shares sold short, share of float", "%", 100),
 }
+# What goes on the sheet for each peer.
+PEER_RATIOS = ("marketCap", "trailingPE", "forwardPE", "priceToSalesTrailing12Months", "revenueGrowth", "operatingMargins")
+MAX_PEERS = 4
+SECTOR_FUNDS = {"technology": "XLK", "financial-services": "XLF", "healthcare": "XLV", "consumer-cyclical": "XLY",
+                "consumer-defensive": "XLP", "energy": "XLE", "industrials": "XLI", "basic-materials": "XLB", "utilities": "XLU",
+                "real-estate": "XLRE", "communication-services": "XLC"}
 # These mean nothing for a bank, so a figure for one is an artefact of the data.
 NOT_FOR_BANKS = ("enterpriseToEbitda", "freeCashflow", "grossMargins")
 # Headlines that name the company but are about the reader's own money.
@@ -98,13 +106,57 @@ def annual(companyfacts, tags, years=3):
     return best
 
 
-def sec_json(url):
+def returns(closes, name):
+    return [f for f in price_facts(closes, name) if f[0].endswith("total return")]
+
+
+def sec_get(url):
     req = urllib.request.Request(url, headers={"User-Agent": f"debate-club {os.environ['SEC_CONTACT']}"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.load(r)
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return r.read().decode("utf-8", "replace")
 
 
-def sec_facts(ticker):
+def sec_json(url):
+    return json.loads(sec_get(url))
+
+
+def filing_text(form, filed, url, html):
+    paras = filings.telling(filings.paragraphs(html))
+    if not paras:
+        raise LookupError(f"no readable text in the {form}")
+    return {"form": form, "filed": filed, "url": url, "paragraphs": paras}
+
+
+def latest_filings(cik, recent, missing):
+    """The text of the newest annual or quarterly report, and of the newest results release."""
+    rows = list(zip(recent["form"], recent["filingDate"], recent["items"], recent["accessionNumber"], recent["primaryDocument"]))
+    report = next((r for r in rows if r[0] in ("10-K", "10-Q")), None)
+    release = next((r for r in rows if r[0] == "8-K" and "2.02" in r[2].split(",")), None)
+    out = []
+
+    def folder(accession):
+        return f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession.replace('-', '')}"
+
+    def read_report():
+        form, filed, _, accession, name = report
+        url = f"{folder(accession)}/{name}"
+        return filing_text(form, filed, url, sec_get(url))
+
+    def read_release():
+        _, filed, _, accession, _ = release
+        name, html = filings.exhibit(sec_get(f"{folder(accession)}/{accession}.txt"))
+        return filing_text("results release", filed, f"{folder(accession)}/{name}", html)
+
+    for found, what, read in ((report, "text of the latest annual or quarterly report", read_report),
+                              (release, "text of the latest results release", read_release)):
+        doc = attempt(what, read, None, missing) if found else missing.append(what)
+        if doc:
+            out.append(doc)
+    return out
+
+
+def sec_facts(ticker, missing, read_filings=True):
+    """Returns (rows for the sheet, filings with their text)."""
     if not os.environ.get("SEC_CONTACT"):
         raise LookupError("set SEC_CONTACT to your email address; the SEC refuses anonymous clients")
     index = sec_json("https://www.sec.gov/files/company_tickers.json")
@@ -126,7 +178,91 @@ def sec_facts(ticker):
         if form in ("10-K", "10-Q", "8-K") and kept < 8:
             out.append((f"Filing {form}", f"filed {filed}" + (f": {topics(items)}" if items else ""), "", "SEC EDGAR", filed))
             kept += 1
-    return out
+    return out, latest_filings(cik, recent, missing) if read_filings else []
+
+
+def outlook(stock, as_of):
+    """What is coming, and what analysts expect. Returns (rows, names of the parts Yahoo has nothing for)."""
+    def calendar():
+        c = stock.calendar
+        coming = [d for d in c.get("Earnings Date") or [] if d.isoformat() >= as_of]
+        if coming:
+            yield "Next results due", coming[0].isoformat() + (" (Yahoo's estimate)" if c.get("Is Earnings Date Estimate") else ""), ""
+
+    def estimates():
+        table = stock.earnings_estimate
+        for period, name in (("0y", "this financial year"), ("+1y", "next financial year")):
+            row = table.loc[period]
+            if row["avg"] == row["avg"] and row.get("currency", "USD") == "USD":
+                yield f"Analysts' average forecast of earnings per share, {name}", float(row["avg"]), "USD"
+                if row["growth"] == row["growth"]:
+                    yield f"Analysts' forecast growth in earnings per share, {name}", float(row["growth"]) * 100, "%"
+
+    def revisions():
+        row = stock.eps_revisions.loc["+1y"]
+        yield ("Changes to forecasts for next financial year, past 30 days",
+               f"{int(row['upLast30days'])} analysts raised, {int(row['downLast30days'])} cut", "")
+
+    def surprises():
+        for quarter, row in stock.earnings_history.tail(4).iterrows():
+            if row["surprisePercent"] == row["surprisePercent"]:
+                yield f"Earnings per share against forecasts, quarter to {quarter.date()}", float(row["surprisePercent"]) * 100, "%"
+
+    def targets():
+        t = stock.analyst_price_targets
+        if t.get("mean"):
+            yield "Analysts' average price target", float(t["mean"]), "USD"
+
+    def insiders():
+        table = stock.insider_purchases
+        shares = dict(zip(table.iloc[:, 0], table["Shares"]))
+        # Yahoo counts shares received as pay as purchases, so say so rather than call it buying.
+        for key, label in (("Purchases", "Shares insiders acquired, past 6 months, including share awards"),
+                           ("Sales", "Shares insiders sold, past 6 months")):
+            if shares[key] == shares[key]:
+                yield label, float(shares[key]), " shares"
+
+    rows, absent = [], []
+    for name, get in (("next results date", calendar), ("earnings forecasts", estimates), ("changes to earnings forecasts", revisions),
+                      ("past earnings surprises", surprises), ("analysts' price targets", targets), ("insider dealing", insiders)):
+        try:
+            found = list(get())
+        except Exception:  # yfinance raises many kinds
+            found = []
+        rows += [(*row, "Yahoo", as_of) for row in found]
+        if not found:
+            absent.append(name)
+    return rows, absent
+
+
+def compare(yf, tickers, sector, as_of, missing):
+    """Peers the user chose, and the fund that tracks the company's sector."""
+    rows = []
+    fund = SECTOR_FUNDS.get(sector)
+    if fund:
+        closes = attempt(f"returns for the sector fund {fund}", lambda: yf.Ticker(fund).history(period="2y")["Close"].dropna(), None, missing)
+        if closes is not None and not closes.empty:
+            rows += [(f"{label} (fund for its sector)", v, unit, "Yahoo", as_of) for label, v, unit in returns(closes, fund)]
+    for ticker in tickers:
+        def peer(ticker=ticker):
+            stock = yf.Ticker(ticker)
+            closes = stock.history(period="2y")["Close"].dropna()
+            if closes.empty:
+                raise LookupError(f"Yahoo has no prices for {ticker}")
+            found = [r for r in returns(closes, ticker) if "12-month" in r[0]]
+            found += [(f"{ticker} {RATIOS[k][0][0].lower()}{RATIOS[k][0][1:]}", stock.info[k] * RATIOS[k][2], RATIOS[k][1])
+                      for k in PEER_RATIOS if isinstance(stock.info.get(k), (int, float))]
+            return [(label, v, unit, "Yahoo", as_of) for label, v, unit in found]
+        rows += attempt(f"figures for {ticker}", peer, [], missing)
+    return rows
+
+
+def peer_list(text, ticker=""):
+    names = list(dict.fromkeys(p.strip().upper().replace(".", "-") for p in text.split(",") if p.strip()))
+    names = [n for n in names if n != ticker]
+    if len(names) > MAX_PEERS:
+        raise LookupError(f"at most {MAX_PEERS} peers, so that the sheet stays readable")
+    return names
 
 
 def valuation(price, sec, as_of):
@@ -186,10 +322,11 @@ def attempt(what, get, default, missing):
         return default
 
 
-def fetch(ticker):
+def fetch(ticker, peers="", read_filings=True):
     import yfinance as yf
 
     ticker, missing = ticker.upper(), []
+    peer_list(peers)  # so that a bad list fails before anything is fetched
     stock = yf.Ticker(ticker)
     closes = stock.history(period="2y")["Close"].dropna()
     if closes.empty and "." in ticker:  # share classes: Yahoo writes BRK.B as BRK-B
@@ -219,11 +356,19 @@ def fetch(ticker):
         rows += [(label, value, unit, "Yahoo", as_of) for label, value, unit in found]
         missing += absent
 
-    sec = attempt("SEC filings and annual accounts", lambda: sec_facts(ticker), [], missing)
+    coming, absent = outlook(stock, as_of)
+    rows += coming
+    missing += absent
+    rows += compare(yf, peer_list(peers, ticker), info.get("sectorKey"), as_of, missing)
+
+    sec, documents = attempt("SEC filings and annual accounts", lambda: sec_facts(ticker, missing, read_filings), ([], []), missing)
     if sec:
         missing += [f"{label} (annual accounts)" for label in ACCOUNTS if not any(r[0].startswith(label + ",") for r in sec)]
     if "marketCap" not in info:
-        rows += valuation(price, sec, as_of)
+        worked_out = valuation(price, sec, as_of)
+        rows += worked_out
+        if worked_out:
+            missing = [m for m in missing if m != RATIOS["marketCap"][0]]
     rows += sec
 
     name, kept = info.get("longName") or ticker, 0
@@ -237,7 +382,7 @@ def fetch(ticker):
     return {
         "ticker": ticker, "name": name, "as_of": as_of, "fictional": False,
         "price": price, "benchmark": {"ticker": BENCHMARK, "price": float(bench.iloc[-1])},
-        "missing": missing,
+        "missing": missing, **({"documents": documents} if documents else {}),
         "facts": [{"id": f"F{i}", "label": label, "value": float(v) if isinstance(v, (int, float)) else v,
                    "unit": unit, "source": src, "as_of": when}
                   for i, (label, v, unit, src, when) in enumerate(rows, 1)],

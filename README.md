@@ -17,7 +17,16 @@ whether the stock will beat SPY over 3, 6 and 12 months. Every number is checked
     python debate.py AAPL                 # the whole thing
     python -m pytest                      # no API calls
 
-Each debate is 17 model calls.
+Each debate is 18 model calls: 16 speeches, the judge, and one forecast made from the fact sheet alone, to compare with.
+`--no-baseline` skips that last one. `--judges 3` asks three judges, averages their forecasts and shows how far apart they were.
+
+## Check the track record
+
+    python debate.py --score              # no model calls
+
+Run this now and then. It looks up every forecast that has come due, with dividends counted, and prints how often the
+forecasts came true, by model and period, and whether the debate beat the fact sheet alone. It also saves the page as
+`track-record.md`. The first forecasts come due three months after your first debate.
 
 ## Set a budget
 
@@ -66,6 +75,7 @@ All five agents use the same model, and each verdict is logged with its name. Co
 
 - `runs/<ticker>-<time>/transcript.md`: the page to publish. `debate.json` beside it has everything as data.
 - `verdicts.jsonl`: one line per real debate, with both starting prices, the forecasts and the dates to check them. Keep this file safe.
+- `results.jsonl`: what happened, one line per scored forecast.
 
 ## Where to change things
 
@@ -73,6 +83,7 @@ All five agents use the same model, and each verdict is logged with its name. Co
 - `factsheet.py`: what goes on the sheet.
 - `factcheck.py`: number checks. Flags: `UNSUPPORTED`, `MISCITED`, `UNCITED`, `BAD_CALC`, `UNKNOWN_FACT`.
 - `debate.py`: the running order, the transcript, saving and resuming.
+- `score.py`: scoring past forecasts.
 - `models.py`: the providers, prices and budget.
 
 ## Limits

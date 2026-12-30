@@ -16,6 +16,7 @@ import models  # noqa: E402
 SHEET = json.loads((ROOT / "sheets/demo.json").read_text())
 REAL = {**SHEET, "fictional": False, "ticker": "ACME", "name": "Acme Inc."}
 PRICES = {"input": 1.0, "cache_write": 1.0, "cache_read": 1.0, "output": 10.0}
+OPTIONS = {"judges": 1, "baseline": True}
 SCORE = {"evidence": 6, "logic": 7, "accuracy": 8, "comment": "Fine"}
 
 
@@ -49,6 +50,7 @@ class FakeLLM(models.Meter):
 def home(tmp_path, monkeypatch):
     monkeypatch.setattr(debate, "RUNS", tmp_path / "runs")
     monkeypatch.setattr(debate, "LOG", tmp_path / "verdicts.jsonl")
+    monkeypatch.setattr(debate, "RESULTS", tmp_path / "results.jsonl")
     monkeypatch.setattr(debate, "HERE", tmp_path)
     return tmp_path
 
@@ -80,9 +82,9 @@ def test_a_stopped_debate_resumes_with_only_the_calls_it_still_needs(home, monke
 
     llm = FakeLLM()
     run(monkeypatch, llm, "--resume", folder.name)
-    assert len(llm.calls) == 17 - 11
+    assert len(llm.calls) == 18 - 11
     _, state = only_run(home)
-    assert len(state["speeches"]) == 16 and state["verdict"] and state["cost"] == pytest.approx(1.7)
+    assert len(state["speeches"]) == 16 and state["verdict"] and state["cost"] == pytest.approx(1.8)
     assert (folder / "transcript.md").exists()
     assert len(debate.LOG.read_text().splitlines()) == 1
 
@@ -151,11 +153,11 @@ def test_bad_amounts(text):
 
 
 def test_expected_cost_uses_past_runs_of_the_same_model(home):
-    assert debate.expected_cost(SHEET, FakeLLM())[1].startswith("a rough guess")
+    assert debate.expected_cost(SHEET, FakeLLM(), OPTIONS)[1].startswith("a rough guess")
     for i, (model, cost, verdict) in enumerate([("fake", 1, {"x": 1}), ("fake", 3, {"x": 1}), ("other", 9, {"x": 1}), ("fake", 9, None)]):
         (home / f"runs/r{i}").mkdir(parents=True)
-        (home / f"runs/r{i}/debate.json").write_text(json.dumps({"model": model, "cost": cost, "verdict": verdict}))
-    assert debate.expected_cost(SHEET, FakeLLM()) == (2, "average of your last 2")
+        (home / f"runs/r{i}/debate.json").write_text(json.dumps({"model": model, "cost": cost, "options": OPTIONS, "verdict": verdict}))
+    assert debate.expected_cost(SHEET, FakeLLM(), OPTIONS) == (2, "average of your last 2")
 
 
 class StubClient:
@@ -213,7 +215,7 @@ def test_gaps_reach_the_analysts_and_the_readers(monkeypatch):
     sheet = {**SHEET, "missing": ["Gross margin", "news headlines"]}
     assert "Not available on this sheet: Gross margin; news headlines." in factsheet.render(sheet)
     speeches, verdict = debate.debate(sheet, FakeLLM(), say=lambda *_: None)
-    assert "**Not available:** Gross margin; news headlines." in debate.transcript(sheet, speeches, verdict)
+    assert "**Not available:** Gross margin; news headlines." in debate.transcript({**debate.new_state(sheet, "fake"), "speeches": speeches, "verdict": verdict})
 
 
 def test_personal_finance_headlines_are_left_out():
@@ -250,3 +252,31 @@ def test_share_classes_written_with_a_dot(monkeypatch):
     monkeypatch.delenv("SEC_CONTACT", raising=False)
     sheet = factsheet.fetch("brk.b")
     assert sheet["ticker"] == "BRK-B" and "SEC filings and annual accounts" in sheet["missing"]
+
+
+def test_several_judges_are_averaged_and_their_spread_shown():
+    def verdict(p):
+        return answer(debate.Verdict, prob_beats_3m=p, prob_beats_6m=p, prob_beats_12m=p, reasoning=f"r{p}").model_dump()
+    v = debate.combine([verdict(0.4), verdict(0.55), verdict(0.7)])
+    assert v["prob_beats_12m"] == pytest.approx(0.55) and v["reasoning"] == "r0.55" and v["spread"]["12"] == [0.4, 0.7]
+    assert "average of 3 judges, who ranged from 40% to 70% over 3 months" in " ".join(debate.forecast_lines(SHEET, v))
+
+
+def test_judges_and_baseline_are_run_and_logged(home, monkeypatch):
+    llm = FakeLLM()
+    run(monkeypatch, llm, sheet_file(home), "--judges", "3")
+    assert len(llm.calls) == 16 + 3 + 1
+    assert "<speech" not in llm.calls[-1].text  # the baseline never sees the debate
+    entry = json.loads(debate.LOG.read_text())
+    assert entry["judges"] == 3 and entry["forecasts"][2]["prob_sheet_only"] == 0.6
+    llm = FakeLLM()
+    run(monkeypatch, llm, sheet_file(home), "--no-baseline")
+    assert len(llm.calls) == 17
+
+
+def test_a_budget_that_only_misses_the_baseline_still_finishes(home, monkeypatch):
+    llm = FakeLLM()
+    run(monkeypatch, llm, sheet_file(home), "--budget", "1.75")
+    folder, state = only_run(home)
+    assert state["verdict"] and state["baseline"] is None and (folder / "transcript.md").exists()
+    assert debate.finished(debate.load_run(folder))

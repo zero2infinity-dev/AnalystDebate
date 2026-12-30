@@ -5,6 +5,7 @@
   python debate.py AAPL --fetch-only    just save the fact sheet, to read or edit first
   python debate.py sheets/demo.json     debate a saved sheet
   python debate.py --resume RUN         carry on with a debate that stopped
+  python debate.py --score              check past forecasts against what happened
 """
 import argparse
 import json
@@ -20,13 +21,15 @@ import openai
 from pydantic import BaseModel, Field
 
 import factsheet
+import score
 from factcheck import Checker
-from models import CHARS_PER_TOKEN, Claude, connect  # noqa: F401
-from prompts import HOUSE_RULES, JUDGE, ROLES, ROUNDS
+from models import CHARS_PER_TOKEN, BudgetReached, Claude, connect  # noqa: F401
+from prompts import BASELINE, HOUSE_RULES, JUDGE, ROLES, ROUNDS
 
 HERE = Path(__file__).parent
 RUNS = HERE / "runs"
 LOG = HERE / "verdicts.jsonl"
+RESULTS = HERE / "results.jsonl"
 MONTHS = (3, 6, 12)
 
 
@@ -49,6 +52,22 @@ class Verdict(BaseModel):
     would_change_my_mind: str = Field(description="One observable event or number")
 
 
+class SheetOnly(BaseModel):
+    prob_beats_3m: float = Field(ge=0, le=1)
+    prob_beats_6m: float = Field(ge=0, le=1)
+    prob_beats_12m: float = Field(ge=0, le=1)
+
+
+def combine(verdicts):
+    """Average the judges' forecasts; the words and scores come from the judge nearest that average."""
+    average = {f"prob_beats_{m}m": sum(v[f"prob_beats_{m}m"] for v in verdicts) / len(verdicts) for m in MONTHS}
+    typical = min(verdicts, key=lambda v: sum(abs(v[k] - p) for k, p in average.items()))
+    if len(verdicts) == 1:
+        return typical
+    spread = {str(m): [min(v[f"prob_beats_{m}m"] for v in verdicts), max(v[f"prob_beats_{m}m"] for v in verdicts)] for m in MONTHS}
+    return {**typical, **average, "judges": len(verdicts), "spread": spread}
+
+
 def call(it):
     """The verdict and confidence come from the 12-month forecast, so they can never disagree with it."""
     p = it["prob_beats_12m"]
@@ -60,8 +79,13 @@ def as_text(speeches):
     return "\n\n".join(f"<speech round=\"{s['round']}\" speaker=\"{s['speaker']}\">\n{s['text']}\n</speech>" for s in speeches)
 
 
-def new_state(sheet, model):
-    return {"model": model, "sheet": sheet, "speeches": [], "pending": {}, "verdict": None, "cost": 0}
+def new_state(sheet, model, judges=1, baseline=False):
+    return {"model": model, "sheet": sheet, "options": {"judges": judges, "baseline": baseline}, "speeches": [], "pending": {},
+            "verdicts": [], "verdict": None, "baseline": None, "cost": 0}
+
+
+def finished(state):
+    return bool(state["verdict"] and (state["baseline"] or not state["options"]["baseline"]))
 
 
 def debate(sheet, llm, say=print, state=None, save=lambda: None):
@@ -102,14 +126,38 @@ def debate(sheet, llm, say=print, state=None, save=lambda: None):
         pending.clear()
         save()
 
+    fact_sheet = f"<fact_sheet>\n{factsheet.render(sheet)}\n</fact_sheet>"
     if not state["verdict"]:
         say("\n=== Judge ===")
         flags = [f"- {s['speaker']}, {s['round']}: {f['kind']} {f['detail']}" for s in speeches for f in s["flags"]]
-        state["verdict"] = llm.ask(
-            JUDGE,
-            f"<fact_sheet>\n{factsheet.render(sheet)}\n</fact_sheet>\n\n{as_text(speeches)}\n\n"
-            f"<fact_check_flags>\n{chr(10).join(flags) or 'None'}\n</fact_check_flags>\n\nScore the speakers and give your forecast.",
-            "high", Verdict, llm.share()).model_dump()
+        todo = state["options"]["judges"] - len(state["verdicts"])
+        allowance = llm.share(todo or 1)
+
+        def judge(_):
+            verdict = llm.ask(
+                JUDGE,
+                f"{fact_sheet}\n\n{as_text(speeches)}\n\n"
+                f"<fact_check_flags>\n{chr(10).join(flags) or 'None'}\n</fact_check_flags>\n\nScore the speakers and give your forecast.",
+                "high", Verdict, allowance)
+            with lock:
+                state["verdicts"].append(verdict.model_dump())
+                save()
+
+        with ThreadPoolExecutor(4) as pool:
+            calls = [pool.submit(judge, i) for i in range(todo)]
+        for c in calls:
+            c.result()
+        state["verdict"] = combine(state["verdicts"])
+        save()
+
+    if not finished(state):
+        say("\n=== The same forecast from the fact sheet alone ===")
+        try:
+            state["baseline"] = llm.ask(BASELINE, f"{fact_sheet}\n\nGive your forecast.", "high", SheetOnly, llm.share()).model_dump()
+            say(", ".join(f"{state['baseline'][f'prob_beats_{m}m']:.0%} over {m} months" for m in MONTHS))
+        except BudgetReached:  # nice to have, so not a reason to hold back a finished debate
+            state["options"]["baseline"] = False
+            say("Skipped: the budget is used up.")
         save()
     return speeches, state["verdict"]
 
@@ -124,15 +172,28 @@ def scores_table(v):
     return "\n".join(rows)
 
 
-def transcript(sheet, speeches, v):
+def forecast_lines(sheet, v, baseline=None):
+    """The probabilities in words, with how far the judges disagreed and what the sheet alone gave."""
+    def listed(p):
+        return ", ".join(f"{p[f'prob_beats_{m}m']:.0%} over {m} months" for m in MONTHS)
+    out = [f"Chance of beating {sheet['benchmark']['ticker']}: {listed(v)}."]
+    if v.get("spread"):
+        ranges = ", ".join(f"{low:.0%} to {high:.0%} over {m} months" for m, (low, high) in v["spread"].items())
+        out.append(f"That is the average of {v['judges']} judges, who ranged from {ranges}.")
+    if baseline:
+        out.append(f"From the fact sheet alone, without the debate: {listed(baseline)}.")
+    return out
+
+
+def transcript(state):
+    sheet, speeches, v = state["sheet"], state["speeches"], state["verdict"]
     word, confidence = call(v)
     out = [f"# {sheet['name']} ({sheet['ticker']}): the debate",
            f"*Data as of {sheet['as_of']}. The four analysts and the judge are AI agents. This is not investment advice.*"]
     if sheet["fictional"]:
         out.append("**Demo: this company and all its figures are invented.**")
     out += [f"## Verdict: {word}, {confidence:.0%} confidence",
-            "Chance of beating " + sheet["benchmark"]["ticker"] + ": "
-            + ", ".join(f"{v[f'prob_beats_{m}m']:.0%} over {m} months" for m in MONTHS) + ".",
+            *forecast_lines(sheet, v, state["baseline"]),
             v["reasoning"], f"**What would change the judge's mind:** {v['would_change_my_mind']}", scores_table(v)]
     current = None
     for s in speeches:
@@ -158,44 +219,47 @@ def add_months(d, n):
             pass
 
 
-def log_verdict(sheet, v, folder, model):
+def log_verdict(state, folder):
+    sheet, v, baseline = state["sheet"], state["verdict"], state["baseline"] or {}
     start = date.fromisoformat(sheet["as_of"])
     word, confidence = call(v)
     entry = {"ticker": sheet["ticker"], "benchmark": sheet["benchmark"]["ticker"], "start": sheet["as_of"],
              "price": sheet["price"], "benchmark_price": sheet["benchmark"]["price"], "verdict": word, "confidence": confidence,
-             "forecasts": [{"check_on": add_months(start, m).isoformat(), "months": m, "prob_beats": v[f"prob_beats_{m}m"]}
+             "forecasts": [{"check_on": add_months(start, m).isoformat(), "months": m, "prob_beats": v[f"prob_beats_{m}m"],
+                            "prob_sheet_only": baseline.get(f"prob_beats_{m}m")}
                            for m in MONTHS],
-             "model": model, "run": folder.name}
+             "model": state["model"], "judges": v.get("judges", 1), "run": folder.name}
     with LOG.open("a") as f:
         f.write(json.dumps(entry) + "\n")
 
 
-def rough_cost(sheet, llm):
+def rough_cost(sheet, llm, options):
     """A guess for the first debate, before there are real costs to go on: 1,500 tokens a speech, 4,000 for the judge."""
     p = llm.prices
     fixed, speech = (len(HOUSE_RULES) + len(factsheet.render(sheet))) / CHARS_PER_TOKEN, 600
     total, n = 0, len(ROLES)
     for i in range(len(ROUNDS)):
         total += n * (fixed * p["cache_read" if i else "cache_write"] + i * n * speech * p["input"] + 1500 * p["output"])
-    total += (fixed + len(ROUNDS) * n * speech) * p["input"] + 4000 * p["output"]
+    total += options["judges"] * ((fixed + len(ROUNDS) * n * speech) * p["input"] + 4000 * p["output"])
+    total += options["baseline"] * (fixed * p["input"] + 4000 * p["output"])
     return total / 1e6
 
 
-def expected_cost(sheet, llm):
-    """The average of the last ten finished debates on this model, or a rough guess. Returns (dollars, where it came from)."""
+def expected_cost(sheet, llm, options):
+    """The average of the last ten finished debates with this model and these options, or a rough guess. Returns (dollars, where it came from)."""
     past = []
     for path in sorted(RUNS.glob("*/debate.json"), key=lambda p: p.stat().st_mtime, reverse=True):
         try:
             run = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
-        if run.get("model") == llm.model and run.get("verdict") and run.get("cost"):
+        if run.get("model") == llm.model and run.get("options") == options and run.get("verdict") and run.get("cost"):
             past.append(run["cost"])
         if len(past) == 10:
             break
     if past:
         return sum(past) / len(past), f"average of your last {len(past)}"
-    return rough_cost(sheet, llm), "a rough guess until you have run one"
+    return rough_cost(sheet, llm, options), "a rough guess until you have run one"
 
 
 def dollars(text):
@@ -265,9 +329,15 @@ def save_run(folder, state):
 
 
 def new_folder(ticker):
-    folder = RUNS / f"{ticker}-{datetime.now():%Y%m%d-%H%M%S}"
-    folder.mkdir(parents=True)
-    return folder
+    name = f"{ticker}-{datetime.now():%Y%m%d-%H%M%S}"
+    for suffix in ("", *(f"-{i}" for i in range(2, 100))):  # two debates can start in the same second
+        folder = RUNS / (name + suffix)
+        try:
+            folder.mkdir(parents=True)
+            return folder
+        except FileExistsError:
+            pass
+    raise RuntimeError(f"could not make a folder for {name}")
 
 
 def logged(folder):
@@ -290,12 +360,13 @@ def run_debate(folder, state, llm):
         print(f"\nWhat was finished is saved. To carry on: python debate.py --resume {folder.name}", file=sys.stderr)
         raise
     sheet, verdict = state["sheet"], state["verdict"]
-    (folder / "transcript.md").write_text(transcript(sheet, state["speeches"], verdict))
+    (folder / "transcript.md").write_text(transcript(state))
     if not sheet["fictional"] and not logged(folder):
-        log_verdict(sheet, verdict, folder, state["model"])
+        log_verdict(state, folder)
 
     word, confidence = call(verdict)
-    print(f"\nVERDICT: {word}, {confidence:.0%} confidence\n{verdict['reasoning']}\n\n{scores_table(verdict)}")
+    print(f"\nVERDICT: {word}, {confidence:.0%} confidence\n"
+          f"{' '.join(forecast_lines(sheet, verdict, state['baseline']))}\n\n{verdict['reasoning']}\n\n{scores_table(verdict)}")
     print(f"\nTranscript: {folder / 'transcript.md'}")
     print(f"API cost: about ${state['cost']:.2f}" if state["cost"] is not None
           else f"API cost: see your provider's dashboard ({state['model']})")
@@ -309,16 +380,25 @@ def main():
     ap.add_argument("--fetch-only", action="store_true", help="save the fact sheet and stop")
     ap.add_argument("--drop", metavar="F27,F31", default="", help="leave these facts off the sheet")
     ap.add_argument("--resume", metavar="RUN", help="finish a debate that stopped; RUN is its folder in runs/")
+    ap.add_argument("--judges", type=int, choices=range(1, 6), default=1, metavar="N",
+                    help="ask 1 to 5 judges and average their forecasts, to see how settled the verdict is")
+    ap.add_argument("--no-baseline", action="store_true", help="skip the extra forecast made without the debate")
+    ap.add_argument("--score", action="store_true", help="check past forecasts against what happened; costs nothing")
     a = ap.parse_args()
-    if bool(a.stock) == bool(a.resume):
-        ap.error("give a stock or --resume, not both")
+    if bool(a.stock) + bool(a.resume) + a.score != 1:
+        ap.error("give one of: a stock, --resume or --score")
+    if a.score:
+        page = score.report(*score.score(score.read(LOG), RESULTS))
+        (HERE / "track-record.md").write_text(page)
+        print(page)
+        return
     ask = input if sys.stdin.isatty() and not a.yes else None
 
     if a.resume:
         folder = find_run(a.resume)
         state = load_run(folder)
         llm = connect()
-        if not state["verdict"]:
+        if not finished(state):
             if llm.model != state["model"]:
                 raise RuntimeError(f"This debate was started with {state['model']}, not {llm.model}. Change the model settings back to finish it.")
             set_budget(llm, a.budget, None, None, ask)
@@ -334,8 +414,9 @@ def main():
     if a.fetch_only:
         print(factsheet.render(sheet))
         return
-    set_budget(llm, a.budget, *(expected_cost(sheet, llm) if llm.prices else (None, None)), ask)
-    run_debate(new_folder(sheet["ticker"]), new_state(sheet, llm.model), llm)
+    state = new_state(sheet, llm.model, a.judges, not a.no_baseline)
+    set_budget(llm, a.budget, *(expected_cost(sheet, llm, state["options"]) if llm.prices else (None, None)), ask)
+    run_debate(new_folder(sheet["ticker"]), state, llm)
 
 
 def explain(e):

@@ -139,7 +139,7 @@ def test_full_debate_through_the_real_sdk_against_a_stub_server():
     assert len({r["system"][1]["text"] for r in openings}) == 4
     assert rebuttal["messages"][0]["content"].count("<speech") == 4
     assert judge["messages"][0]["content"].count("UNSUPPORTED $5.2B") == 16
-    page = debate.transcript(SHEET, speeches, v)
+    page = debate.transcript({**debate.new_state(SHEET, "m"), "speeches": speeches, "verdict": v})
     assert "BEATS the benchmark, 60% confidence" in page and "invented" in page and "Fine / good" in page
     assert claude.cost() == pytest.approx(17 * (1000 * 4 + 100 * 20) / 1e6)
 

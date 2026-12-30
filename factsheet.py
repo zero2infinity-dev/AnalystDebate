@@ -24,6 +24,10 @@ RATIOS = {
     "beta": ("Beta", "", 1),
     "shortPercentOfFloat": ("Shares sold short, share of float", "%", 100),
 }
+# These mean nothing for a bank, so a figure for one is an artefact of the data.
+NOT_FOR_BANKS = ("enterpriseToEbitda", "freeCashflow", "grossMargins")
+# Headlines that name the company but are about the reader's own money.
+PERSONAL_FINANCE = re.compile(r"\b(IRA|Roth|401\(?k\)?|Social Security|taxable income|retirees?|inherit(ed|ance)?)\b", re.I)
 # Companies tag the same line differently; the tag with the most recent year wins.
 ACCOUNTS = {
     "Revenue": ["RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "SalesRevenueNet",
@@ -60,6 +64,8 @@ def show(value, unit):
 def render(sheet):
     lines = [f"{sheet['name']} ({sheet['ticker']}), as of {sheet['as_of']}. Benchmark: {sheet['benchmark']['ticker']}."]
     lines += [f"[{f['id']}] {f['label']}: {show(f['value'], f['unit'])} ({f['source']}, {f['as_of']})" for f in sheet["facts"]]
+    if sheet.get("missing"):
+        lines.append("Not available on this sheet: " + "; ".join(sheet["missing"]) + ".")
     return "\n".join(lines)
 
 
@@ -139,26 +145,57 @@ def valuation(price, sec, as_of):
 
 
 def about(title, ticker, name):
-    """Yahoo's feed for a stock is full of other companies' news; keep headlines that name this one."""
+    """Yahoo's feed for a stock is full of other companies' news; keep headlines about this one."""
+    if PERSONAL_FINANCE.search(title):
+        return False
     first = re.sub(r"^The ", "", name).split()[0].strip(",.")
     return bool(re.search(rf"\b({re.escape(ticker)}|{re.escape(first)})\b", title))
 
 
-def attempt(what, get, default):
+def ratios(info):
+    """Returns the rows Yahoo has, and the names of those it does not."""
+    bank = (info.get("industryKey") or "").startswith("banks")
+    rows, missing = [], []
+    for key, (label, unit, mult) in RATIOS.items():
+        value = info.get(key)
+        if bank and key in NOT_FOR_BANKS:
+            missing.append(f"{label} (does not apply to banks)")
+        elif not isinstance(value, (int, float)) or value != value or (key == "grossMargins" and value == 0):
+            missing.append(label)  # Yahoo writes a gross margin of 0 when there isn't one
+        else:
+            rows.append((label, value * mult, unit))
+    return rows, missing
+
+
+def drop(sheet, ids):
+    """Take facts off the sheet. The rest keep their IDs."""
+    ids = {i.strip().upper() for i in ids if i.strip()}
+    unknown = ids - {f["id"] for f in sheet["facts"]}
+    if unknown:
+        raise LookupError(f"not on the sheet: {', '.join(sorted(unknown))}")
+    return {**sheet, "facts": [f for f in sheet["facts"] if f["id"] not in ids]}
+
+
+def attempt(what, get, default, missing):
     """A sheet missing one source is still usable, so say what is missing and carry on."""
     try:
         return get()
     except Exception as e:  # yfinance raises many kinds
         print(f"warning: no {what} on this sheet: {type(e).__name__}: {str(e)[:150]}", file=sys.stderr)
+        missing.append(what)
         return default
 
 
 def fetch(ticker):
     import yfinance as yf
 
-    ticker = ticker.upper()
+    ticker, missing = ticker.upper(), []
     stock = yf.Ticker(ticker)
     closes = stock.history(period="2y")["Close"].dropna()
+    if closes.empty and "." in ticker:  # share classes: Yahoo writes BRK.B as BRK-B
+        ticker = ticker.replace(".", "-")
+        stock = yf.Ticker(ticker)
+        closes = stock.history(period="2y")["Close"].dropna()
     bench = yf.Ticker(BENCHMARK).history(period="2y")["Close"].dropna()
     if closes.empty or bench.empty:
         raise LookupError(f"Yahoo returned no prices for {ticker} or {BENCHMARK}")
@@ -166,7 +203,7 @@ def fetch(ticker):
     currency = stock.history_metadata.get("currency", "USD")
     if currency != "USD":
         raise LookupError(f"{ticker} trades in {currency}; only US-dollar listings are supported")
-    info = attempt("ratios from Yahoo", lambda: stock.info, {})
+    info = attempt("ratios from Yahoo", lambda: stock.info, {}, missing)
     if "marketCap" not in info:
         print("warning: Yahoo gave no ratios; using valuation worked out from SEC accounts", file=sys.stderr)
 
@@ -177,17 +214,20 @@ def fetch(ticker):
             rows.append((f"{days}-day average price", closes.iloc[-days:].mean(), "USD", "Yahoo", as_of))
     for label, value, unit in price_facts(closes, ticker) + price_facts(bench, BENCHMARK):
         rows.append((label, value, unit, "Yahoo", as_of))
-    for key, (label, unit, mult) in RATIOS.items():
-        if isinstance(info.get(key), (int, float)):
-            rows.append((label, info[key] * mult, unit, "Yahoo", as_of))
+    if info:
+        found, absent = ratios(info)
+        rows += [(label, value, unit, "Yahoo", as_of) for label, value, unit in found]
+        missing += absent
 
-    sec = attempt("SEC filings and annual accounts", lambda: sec_facts(ticker), [])
+    sec = attempt("SEC filings and annual accounts", lambda: sec_facts(ticker), [], missing)
+    if sec:
+        missing += [f"{label} (annual accounts)" for label in ACCOUNTS if not any(r[0].startswith(label + ",") for r in sec)]
     if "marketCap" not in info:
         rows += valuation(price, sec, as_of)
     rows += sec
 
     name, kept = info.get("longName") or ticker, 0
-    for item in attempt("news headlines", lambda: stock.get_news(count=40), []):
+    for item in attempt("news headlines", lambda: stock.get_news(count=40), [], missing):
         c = item.get("content") or {}
         if kept < 8 and about(c.get("title") or "", ticker, name):
             kept += 1
@@ -197,6 +237,7 @@ def fetch(ticker):
     return {
         "ticker": ticker, "name": name, "as_of": as_of, "fictional": False,
         "price": price, "benchmark": {"ticker": BENCHMARK, "price": float(bench.iloc[-1])},
+        "missing": missing,
         "facts": [{"id": f"F{i}", "label": label, "value": float(v) if isinstance(v, (int, float)) else v,
                    "unit": unit, "source": src, "as_of": when}
                   for i, (label, v, unit, src, when) in enumerate(rows, 1)],

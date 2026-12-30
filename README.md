@@ -17,7 +17,28 @@ whether the stock will beat SPY over 3, 6 and 12 months. Every number is checked
     python debate.py AAPL                 # the whole thing
     python -m pytest                      # no API calls
 
-Each debate is 17 model calls. With the default model, the cost is printed at the end.
+Each debate is 17 model calls.
+
+## Set a budget
+
+Before a debate starts, the app shows what it expects to cost and asks for a budget. Or give one up front:
+
+    python debate.py AAPL --budget 2      # stop before spending more than $2
+    python debate.py AAPL --yes           # ask nothing, no limit
+
+- If the budget runs out, the debate stops and what was finished is kept. Carry on with `python debate.py --resume <run folder>`;
+  `--budget` then covers only what is still to be spent.
+- `--resume` also works after a crash, a lost connection or Ctrl-C. Finished speeches are never paid for twice.
+- With Claude, each answer's length is capped so that the run stays inside the budget. Other providers differ on such limits,
+  so there the budget is checked before each call, and calls already under way can go over it.
+- Prices are known for the current Claude Opus, Sonnet and Fable models. For any other model, set `DEBATE_PRICE_INPUT` and
+  `DEBATE_PRICE_OUTPUT`, in dollars per million tokens. The cost shown is worked out from these, so your bill is the final word.
+
+## Choose what goes on the sheet
+
+    python debate.py AAPL --drop F27,F31  # leave out facts, such as headlines that don't matter
+
+The sheet ends with a list of what could not be found, so that the analysts and the readers both see the gaps.
 
 ## Use another model
 
@@ -51,7 +72,8 @@ All five agents use the same model, and each verdict is logged with its name. Co
 - `prompts.py`: the characters, house rules, rounds and judge.
 - `factsheet.py`: what goes on the sheet.
 - `factcheck.py`: number checks. Flags: `UNSUPPORTED`, `MISCITED`, `UNCITED`, `BAD_CALC`, `UNKNOWN_FACT`.
-- `debate.py`: the running order, the transcript, the model.
+- `debate.py`: the running order, the transcript, saving and resuming.
+- `models.py`: the providers, prices and budget.
 
 ## Limits
 

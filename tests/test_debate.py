@@ -13,6 +13,7 @@ ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT))
 import debate  # noqa: E402
 import factsheet  # noqa: E402
+import models  # noqa: E402
 from factcheck import Checker  # noqa: E402
 
 SHEET = json.loads((ROOT / "sheets/demo.json").read_text())
@@ -199,7 +200,7 @@ def test_unusable_answers_from_another_provider_stop_the_debate(answers, message
 
 def test_settings(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
-    assert debate.connect({}).model == debate.DEFAULT_MODEL
+    assert debate.connect({}).model == models.DEFAULT_MODEL
     assert debate.connect({"DEBATE_MODEL": "claude-other"}).model == "claude-other"
     for bad in ({"DEBATE_API_KEY": "k"}, {"DEBATE_BASE_URL": "http://x"}, {"DEBATE_BASE_URL": "http://x", "DEBATE_MODEL": "m"}):
         with pytest.raises(RuntimeError):

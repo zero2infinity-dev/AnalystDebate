@@ -1,29 +1,31 @@
 """AI Analyst Debate Club.
 
   python debate.py AAPL                 fetch data, then debate
+  python debate.py AAPL --budget 2      stop before spending more than $2
   python debate.py AAPL --fetch-only    just save the fact sheet, to read or edit first
   python debate.py sheets/demo.json     debate a saved sheet
+  python debate.py --resume RUN         carry on with a debate that stopped
 """
 import argparse
 import json
-import os
-import re
+import math
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from pathlib import Path
 
 import anthropic
 import openai
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 
 import factsheet
 from factcheck import Checker
+from models import CHARS_PER_TOKEN, Claude, connect  # noqa: F401
 from prompts import HOUSE_RULES, JUDGE, ROLES, ROUNDS
 
-DEFAULT_MODEL = "claude-opus-5-6"
-PRICES = {"input": 4.00, "cache_write": 5.00, "cache_read": 0.20, "output": 20.00}  # $ per million tokens for DEFAULT_MODEL
 HERE = Path(__file__).parent
+RUNS = HERE / "runs"
 LOG = HERE / "verdicts.jsonl"
 MONTHS = (3, 6, 12)
 
@@ -54,132 +56,62 @@ def call(it):
     return word, max(p, 1 - p)
 
 
-class Claude:
-    def __init__(self, client=None, model=DEFAULT_MODEL):
-        self.client = client or anthropic.Anthropic()
-        self.model = model
-        self.usage = []
-
-    def ask(self, system, text, effort, schema=None):
-        args = dict(model=self.model, max_tokens=16000, system=system, messages=[{"role": "user", "content": text}],
-                    output_config={"effort": effort},
-                    # If a safety filter declines a call, the API retries it on another model.
-                    betas=["server-side-fallback-2026-07-01"], fallbacks="default")
-        for attempt in (1, 2):
-            try:
-                if schema:
-                    r = self.client.beta.messages.parse(**args, output_format=schema)
-                else:
-                    r = self.client.beta.messages.create(**args)
-            except ValidationError:
-                if attempt == 2:
-                    raise
-                continue
-            self.usage.append(r.usage)
-            if r.stop_reason == "schema_enforcement_failed" and attempt == 1:
-                continue
-            break
-        out = r.parsed_output if schema else "".join(b.text for b in r.content if b.type == "text").strip()
-        if r.stop_reason != "end_turn" or not out:
-            raise RuntimeError(f"Claude stopped without a usable answer ({r.stop_reason})")
-        return out
-
-    def cost(self):
-        """Dollars, or None when we have no prices for the model."""
-        if self.model != DEFAULT_MODEL:
-            return None
-
-        def total(field):
-            return sum(getattr(u, field) or 0 for u in self.usage)
-        return (total("input_tokens") * PRICES["input"] + total("cache_creation_input_tokens") * PRICES["cache_write"]
-                + total("cache_read_input_tokens") * PRICES["cache_read"] + total("output_tokens") * PRICES["output"]) / 1e6
-
-
-class OpenAICompatible:
-    """Any provider with an OpenAI-style chat completions endpoint."""
-
-    def __init__(self, base_url, model, key):
-        self.client = openai.OpenAI(base_url=base_url, api_key=key)
-        self.model = model
-
-    def ask(self, system, text, effort, schema=None):
-        # Effort, output limits and enforced schemas differ between providers, so none are sent.
-        # The schema goes in the prompt and pydantic checks the answer.
-        if not isinstance(system, str):
-            system = "\n\n".join(block["text"] for block in system)
-        if schema:
-            text += ("\n\nReply with one JSON object and nothing else, matching this JSON schema:\n"
-                     + json.dumps(schema.model_json_schema()))
-        for attempt in (1, 2):
-            r = self.client.chat.completions.create(
-                model=self.model, messages=[{"role": "system", "content": system}, {"role": "user", "content": text}])
-            if not r.choices:
-                raise RuntimeError(f"{self.model} returned no answer")
-            choice = r.choices[0]
-            # Some open models put their reasoning in the answer.
-            out = re.sub(r"^\s*<think>.*?</think>", "", choice.message.content or "", flags=re.S).strip()
-            if choice.finish_reason != "stop" or not out:
-                raise RuntimeError(f"{self.model} stopped without a usable answer ({choice.finish_reason})")
-            if not schema:
-                return out
-            try:
-                return schema.model_validate_json(out[out.find("{"):out.rfind("}") + 1])
-            except ValidationError:
-                if attempt == 2:
-                    raise RuntimeError(f"{self.model} did not return a valid verdict, even on a second try. "
-                                       "Try a more capable model.") from None
-
-    def cost(self):
-        return None
-
-
-def connect(env=os.environ):
-    """Claude, unless DEBATE_BASE_URL names another provider."""
-    base_url, model, key = (env.get(f"DEBATE_{name}") for name in ("BASE_URL", "MODEL", "API_KEY"))
-    if not base_url:
-        if key:
-            raise RuntimeError("DEBATE_API_KEY needs DEBATE_BASE_URL. For Claude, set ANTHROPIC_API_KEY instead.")
-        return Claude(model=model or DEFAULT_MODEL)
-    if not model or not key:
-        raise RuntimeError("DEBATE_BASE_URL also needs DEBATE_MODEL and DEBATE_API_KEY. See 'Use another model' in README.md.")
-    return OpenAICompatible(base_url, model, key)
-
-
 def as_text(speeches):
     return "\n\n".join(f"<speech round=\"{s['round']}\" speaker=\"{s['speaker']}\">\n{s['text']}\n</speech>" for s in speeches)
 
 
-def debate(sheet, llm, say=print):
-    shared = f"{HOUSE_RULES}\n\n<fact_sheet>\n{factsheet.render(sheet)}\n</fact_sheet>"
-    checker, speeches = Checker(sheet["facts"]), []
+def new_state(sheet, model):
+    return {"model": model, "sheet": sheet, "speeches": [], "pending": {}, "verdict": None, "cost": 0}
 
-    for name, task in ROUNDS:
+
+def debate(sheet, llm, say=print, state=None, save=lambda: None):
+    """Fills in `state`, calling `save` after every answer, and skips whatever `state` already holds."""
+    state = state or new_state(sheet, llm.model)
+    speeches, pending = state["speeches"], state["pending"]
+    shared = f"{HOUSE_RULES}\n\n<fact_sheet>\n{factsheet.render(sheet)}\n</fact_sheet>"
+    checker, lock = Checker(sheet["facts"]), threading.Lock()
+    for s in speeches:
+        checker.check(s["text"])  # so sums that were checked before a pause can still be quoted
+
+    for name, task in ROUNDS[len(speeches) // len(ROLES):]:
         say(f"\n=== {name} ===")
         so_far = f"The debate so far:\n\n{as_text(speeches)}\n\n" if speeches else ""
+        todo = [role for role in ROLES if role not in pending]
+        allowance = llm.share(len(todo) or 1)
 
         def speak(role):
             system = [{"type": "text", "text": shared, "cache_control": {"type": "ephemeral"}},
                       {"type": "text", "text": ROLES[role]}]
-            return llm.ask(system, f"{so_far}{name}. {task}", "medium")
+            text = llm.ask(system, f"{so_far}{name}. {task}", "medium", allowance=allowance)
+            with lock:
+                pending[role] = text
+                save()
 
         # All four speak at once, seeing only earlier rounds, so nobody gains from going last.
         with ThreadPoolExecutor(len(ROLES)) as pool:
-            texts = list(pool.map(speak, ROLES))
-        for role, text in zip(ROLES, texts):
+            calls = [pool.submit(speak, role) for role in todo]
+        for c in calls:
+            c.result()  # raises if that call failed; the others are already saved
+        for role in ROLES:
+            text = pending[role]
             flags = checker.check(text)
             speeches.append({"round": name, "speaker": role, "text": text, "flags": flags})
             say(f"\n{role.upper()}: {text}")
             for f in flags:
                 say(f"   ! {f['kind']} {f['detail']}")
+        pending.clear()
+        save()
 
-    say("\n=== Judge ===")
-    flags = [f"- {s['speaker']}, {s['round']}: {f['kind']} {f['detail']}" for s in speeches for f in s["flags"]]
-    verdict = llm.ask(
-        JUDGE,
-        f"<fact_sheet>\n{factsheet.render(sheet)}\n</fact_sheet>\n\n{as_text(speeches)}\n\n"
-        f"<fact_check_flags>\n{chr(10).join(flags) or 'None'}\n</fact_check_flags>\n\nScore the speakers and give your forecast.",
-        "high", Verdict)
-    return speeches, verdict.model_dump()
+    if not state["verdict"]:
+        say("\n=== Judge ===")
+        flags = [f"- {s['speaker']}, {s['round']}: {f['kind']} {f['detail']}" for s in speeches for f in s["flags"]]
+        state["verdict"] = llm.ask(
+            JUDGE,
+            f"<fact_sheet>\n{factsheet.render(sheet)}\n</fact_sheet>\n\n{as_text(speeches)}\n\n"
+            f"<fact_check_flags>\n{chr(10).join(flags) or 'None'}\n</fact_check_flags>\n\nScore the speakers and give your forecast.",
+            "high", Verdict, llm.share()).model_dump()
+        save()
+    return speeches, state["verdict"]
 
 
 def scores_table(v):
@@ -212,6 +144,8 @@ def transcript(sheet, speeches, v):
             out.append("\n".join(f"> Fact check: {f['kind'].replace('_', ' ').lower()}. {f['detail']}" for f in s["flags"]))
     out.append("## Fact sheet\n\n" + "\n".join(
         f"- **{f['id']}** {f['label']}: {factsheet.show(f['value'], f['unit'])} ({f['source']}, {f['as_of']})" for f in sheet["facts"]))
+    if sheet.get("missing"):
+        out.append("**Not available:** " + "; ".join(sheet["missing"]) + ".")
     return "\n\n".join(out) + "\n"
 
 
@@ -236,63 +170,206 @@ def log_verdict(sheet, v, folder, model):
         f.write(json.dumps(entry) + "\n")
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("stock", help="a US ticker, or the path of a saved fact sheet (.json)")
-    ap.add_argument("--fetch-only", action="store_true", help="save the fact sheet and stop")
-    a = ap.parse_args()
-    llm = None if a.fetch_only else connect()  # before fetching, so bad settings fail at once
+def rough_cost(sheet, llm):
+    """A guess for the first debate, before there are real costs to go on: 1,500 tokens a speech, 4,000 for the judge."""
+    p = llm.prices
+    fixed, speech = (len(HOUSE_RULES) + len(factsheet.render(sheet))) / CHARS_PER_TOKEN, 600
+    total, n = 0, len(ROLES)
+    for i in range(len(ROUNDS)):
+        total += n * (fixed * p["cache_read" if i else "cache_write"] + i * n * speech * p["input"] + 1500 * p["output"])
+    total += (fixed + len(ROUNDS) * n * speech) * p["input"] + 4000 * p["output"]
+    return total / 1e6
 
-    if a.stock.endswith(".json"):
-        sheet = json.loads(Path(a.stock).read_text())
-    else:
-        sheet = factsheet.fetch(a.stock)
-        path = HERE / "sheets" / f"{sheet['ticker']}-{sheet['as_of']}.json"
-        path.parent.mkdir(exist_ok=True)
-        path.write_text(json.dumps(sheet, indent=1))
-        print(f"Fact sheet: {path}")
-    if a.fetch_only:
-        print(factsheet.render(sheet))
+
+def expected_cost(sheet, llm):
+    """The average of the last ten finished debates on this model, or a rough guess. Returns (dollars, where it came from)."""
+    past = []
+    for path in sorted(RUNS.glob("*/debate.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            run = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if run.get("model") == llm.model and run.get("verdict") and run.get("cost"):
+            past.append(run["cost"])
+        if len(past) == 10:
+            break
+    if past:
+        return sum(past) / len(past), f"average of your last {len(past)}"
+    return rough_cost(sheet, llm), "a rough guess until you have run one"
+
+
+def dollars(text):
+    try:
+        value = float(text.strip().lstrip("$"))
+    except ValueError:
+        value = 0
+    if not (value > 0 and math.isfinite(value)):
+        raise argparse.ArgumentTypeError(f"{text!r} is not an amount in dollars, such as 2 or 1.50")
+    return value
+
+
+def set_budget(llm, budget, expected, source, ask=None):
+    """Set the most this run may spend. `ask` puts a question to the user; None means nobody is there to answer."""
+    if not llm.prices:
+        if budget:
+            raise RuntimeError(f"No prices known for {llm.model}, so a budget can't be kept. "
+                               "Set DEBATE_PRICE_INPUT and DEBATE_PRICE_OUTPUT, in dollars per million tokens.")
         return
+    if expected is not None:
+        print(f"Expected cost: about ${expected:.2f} ({source})")
+    while budget is None and ask:
+        answer = ask("Budget in dollars (Enter for no limit): ").strip()
+        if not answer:
+            break
+        try:
+            budget = dollars(answer)
+        except argparse.ArgumentTypeError as e:
+            print(e)
+    llm.limit = None if budget is None else llm.spent + budget
+    if budget is not None and expected is not None and budget < expected:
+        warning = f"${budget:.2f} will probably not cover this. It would stop part way, and you could resume it later."
+        if not ask:
+            print(f"warning: {warning}", file=sys.stderr)
+        elif not ask(f"{warning} Go on? [y/N] ").strip().lower().startswith("y"):
+            sys.exit("Nothing was spent.")
 
-    speeches, verdict = debate(sheet, llm)
-    folder = HERE / "runs" / f"{sheet['ticker']}-{datetime.now():%Y%m%d-%H%M%S}"
+
+def load_sheet(stock):
+    if stock.endswith(".json"):
+        return json.loads(Path(stock).read_text())
+    sheet = factsheet.fetch(stock)
+    path = HERE / "sheets" / f"{sheet['ticker']}-{sheet['as_of']}.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(sheet, indent=1))
+    print(f"Fact sheet: {path}")
+    return sheet
+
+
+def find_run(name):
+    for folder in (Path(name), RUNS / name):
+        if (folder / "debate.json").is_file():
+            return folder
+    raise LookupError(f"no saved debate at {name}")
+
+
+def load_run(folder):
+    old = json.loads((folder / "debate.json").read_text())
+    return {**new_state(old["sheet"], old["model"]), **old}
+
+
+def save_run(folder, state):
+    """Write beside the file and swap, so stopping half way never spoils what was saved."""
+    temp = folder / "debate.json.tmp"
+    temp.write_text(json.dumps(state, indent=1))
+    temp.replace(folder / "debate.json")
+
+
+def new_folder(ticker):
+    folder = RUNS / f"{ticker}-{datetime.now():%Y%m%d-%H%M%S}"
     folder.mkdir(parents=True)
-    (folder / "debate.json").write_text(json.dumps(
-        {"model": llm.model, "sheet": sheet, "speeches": speeches, "verdict": verdict}, indent=1))
-    (folder / "transcript.md").write_text(transcript(sheet, speeches, verdict))
-    if not sheet["fictional"]:
-        log_verdict(sheet, verdict, folder, llm.model)
+    return folder
+
+
+def logged(folder):
+    return LOG.exists() and any(json.loads(line)["run"] == folder.name for line in LOG.read_text().splitlines() if line.strip())
+
+
+def run_debate(folder, state, llm):
+    """Run or finish one debate, then write its transcript and log its forecast."""
+    before, spent = state["cost"], llm.spent
+
+    def save():
+        state["cost"] = None if llm.cost() is None or before is None else before + llm.spent - spent
+        save_run(folder, state)
+
+    save()
+    try:
+        debate(state["sheet"], llm, state=state, save=save)
+    except (Exception, KeyboardInterrupt):
+        save()
+        print(f"\nWhat was finished is saved. To carry on: python debate.py --resume {folder.name}", file=sys.stderr)
+        raise
+    sheet, verdict = state["sheet"], state["verdict"]
+    (folder / "transcript.md").write_text(transcript(sheet, state["speeches"], verdict))
+    if not sheet["fictional"] and not logged(folder):
+        log_verdict(sheet, verdict, folder, state["model"])
 
     word, confidence = call(verdict)
     print(f"\nVERDICT: {word}, {confidence:.0%} confidence\n{verdict['reasoning']}\n\n{scores_table(verdict)}")
     print(f"\nTranscript: {folder / 'transcript.md'}")
-    cost = llm.cost()
-    print(f"API cost: about ${cost:.2f}" if cost is not None else f"API cost: see your provider's dashboard ({llm.model})")
+    print(f"API cost: about ${state['cost']:.2f}" if state["cost"] is not None
+          else f"API cost: see your provider's dashboard ({state['model']})")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("stock", nargs="?", help="a US ticker, or the path of a saved fact sheet (.json)")
+    ap.add_argument("--budget", type=dollars, metavar="DOLLARS", help="the most to spend; you are asked if you leave it out")
+    ap.add_argument("--yes", action="store_true", help="ask nothing")
+    ap.add_argument("--fetch-only", action="store_true", help="save the fact sheet and stop")
+    ap.add_argument("--drop", metavar="F27,F31", default="", help="leave these facts off the sheet")
+    ap.add_argument("--resume", metavar="RUN", help="finish a debate that stopped; RUN is its folder in runs/")
+    a = ap.parse_args()
+    if bool(a.stock) == bool(a.resume):
+        ap.error("give a stock or --resume, not both")
+    ask = input if sys.stdin.isatty() and not a.yes else None
+
+    if a.resume:
+        folder = find_run(a.resume)
+        state = load_run(folder)
+        llm = connect()
+        if not state["verdict"]:
+            if llm.model != state["model"]:
+                raise RuntimeError(f"This debate was started with {state['model']}, not {llm.model}. Change the model settings back to finish it.")
+            set_budget(llm, a.budget, None, None, ask)
+        run_debate(folder, state, llm)
+        return
+
+    llm = None if a.fetch_only else connect()  # before fetching, so bad settings fail at once
+    if llm and a.budget and not llm.prices:
+        set_budget(llm, a.budget, None, None)
+    sheet = load_sheet(a.stock)
+    if a.drop:
+        sheet = factsheet.drop(sheet, a.drop.split(","))
+    if a.fetch_only:
+        print(factsheet.render(sheet))
+        return
+    set_budget(llm, a.budget, *(expected_cost(sheet, llm) if llm.prices else (None, None)), ask)
+    run_debate(new_folder(sheet["ticker"]), new_state(sheet, llm.model), llm)
+
+
+def explain(e):
+    """One line for an error the user can do something about, or None for a bug."""
+    if isinstance(e, anthropic.AuthenticationError):
+        return "Claude rejected the credentials. Check ANTHROPIC_API_KEY."
+    if isinstance(e, anthropic.RateLimitError):
+        return "Rate limited, even after retries. Try again in a few minutes."
+    if isinstance(e, anthropic.APIStatusError):
+        return f"Claude API error {e.status_code}: {e.message}"
+    if isinstance(e, anthropic.APIConnectionError):
+        return f"Could not reach the Claude API: {e}"
+    if isinstance(e, openai.AuthenticationError):
+        return "The provider rejected the key. Check DEBATE_API_KEY and DEBATE_BASE_URL."
+    if isinstance(e, openai.RateLimitError):
+        return f"The provider refused more requests (rate limit or no credit): {e.message}"
+    if isinstance(e, openai.APIStatusError):
+        return f"Provider error {e.status_code}: {e.message}"
+    if isinstance(e, openai.APIConnectionError):
+        return f"Could not reach the provider at DEBATE_BASE_URL: {e}"
+    if isinstance(e, TypeError) and "authentication method" in str(e):
+        return "Not signed in to the Claude API. See 'Set up' in README.md."
+    if isinstance(e, (LookupError, RuntimeError, OSError)):
+        return str(e)
+    return None
 
 
 if __name__ == "__main__":
     try:
         main()
-    except anthropic.AuthenticationError:
-        sys.exit("Claude rejected the credentials. Check ANTHROPIC_API_KEY.")
-    except anthropic.RateLimitError:
-        sys.exit("Rate limited, even after retries. Try again in a few minutes.")
-    except anthropic.APIStatusError as e:
-        sys.exit(f"Claude API error {e.status_code}: {e.message}")
-    except anthropic.APIConnectionError as e:
-        sys.exit(f"Could not reach the Claude API: {e}")
-    except openai.AuthenticationError:
-        sys.exit("The provider rejected the key. Check DEBATE_API_KEY and DEBATE_BASE_URL.")
-    except openai.RateLimitError as e:
-        sys.exit(f"The provider refused more requests (rate limit or no credit): {e.message}")
-    except openai.APIStatusError as e:
-        sys.exit(f"Provider error {e.status_code}: {e.message}")
-    except openai.APIConnectionError as e:
-        sys.exit(f"Could not reach the provider at DEBATE_BASE_URL: {e}")
-    except TypeError as e:
-        if "authentication method" not in str(e):
+    except KeyboardInterrupt:
+        sys.exit("Stopped.")
+    except Exception as e:
+        message = explain(e)
+        if message is None:
             raise
-        sys.exit("Not signed in to the Claude API. See 'Set up' in README.md.")
-    except (LookupError, RuntimeError) as e:
-        sys.exit(str(e))
+        sys.exit(message)

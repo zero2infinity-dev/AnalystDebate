@@ -23,7 +23,8 @@ SCORE = {"evidence": 6, "logic": 7, "accuracy": 8, "comment": "Fine"}
 def answer(schema, **changes):
     """A valid answer to any of the app's schemas."""
     known = {**{r: SCORE for r in ("bull", "bear", "quant", "skeptic")}, "prob_beats_3m": 0.45, "prob_beats_6m": 0.5,
-             "prob_beats_12m": 0.6, "reasoning": "Because.", "would_change_my_mind": "A new CFO.", **changes}
+             "prob_beats_12m": 0.6, "reasoning": "Because.", "would_change_my_mind": "A new CFO.",
+             "trigger_happened": "yes", "trigger_note": "One was named.", **changes}
     return schema.model_validate({k: known[k] for k in schema.model_fields})
 
 
@@ -282,3 +283,80 @@ def test_a_budget_that_only_misses_the_baseline_still_finishes(home, monkeypatch
     folder, state = only_run(home)
     assert state["verdict"] and state["baseline"] is None and (folder / "transcript.md").exists()
     assert debate.finished(debate.load_run(folder))
+
+
+def test_a_watchlist_shares_one_budget_and_ranks_what_finished(home, monkeypatch, capsys):
+    paths = []
+    for name in ("AAA", "BBB", "CCC"):
+        paths.append(home / f"{name}.json")
+        paths[-1].write_text(json.dumps({**REAL, "ticker": name}))
+    with pytest.raises(SystemExit, match="budget"):
+        run(monkeypatch, FakeLLM(), *paths, "--budget", "2.5")
+    out = capsys.readouterr().out
+    assert "| AAA | BEATS the benchmark | 45% | 50% | 60% |" in out
+    assert "| BBB | Not finished |  |  |  | --resume BBB-" in out and "| CCC | Not finished |  |  |  | not started |" in out
+    assert len(list((home / "runs").glob("watchlist-*.md"))) == 1
+
+
+def test_one_bad_ticker_or_failed_call_does_not_stop_a_watchlist(home, monkeypatch, capsys):
+    good = home / "good.json"
+    good.write_text(json.dumps({**REAL, "ticker": "GOOD"}))
+    run(monkeypatch, FakeLLM(fail_on=[1]), home / "missing.json", sheet_file(home), good)
+    out = capsys.readouterr().out
+    assert "| GOOD | BEATS" in out and "| ACME | Not finished" in out and "missing.json | Not finished" in out
+
+
+def test_ranking_puts_the_best_first():
+    def state(p):
+        return {"verdict": answer(debate.Verdict, prob_beats_12m=p).model_dump()}
+    table = debate.ranking([("LOW", state(0.2), ""), ("NONE", None, "x"), ("HIGH", state(0.8), "")])
+    assert table.index("HIGH") < table.index("LOW") < table.index("NONE")
+
+
+def test_an_update_shows_what_changed(home, monkeypatch):
+    run(monkeypatch, FakeLLM(prob_beats_12m=0.41), sheet_file(home))
+    facts = [{**f} for f in REAL["facts"]]
+    facts[0]["value"] = 101.04  # up 20%
+    facts[3]["value"] = -6.0  # under two points, so not worth a line
+    facts.append({"id": "F28", "label": "Filing 8-K", "value": "filed 2027-02-01: results", "unit": "", "source": "SEC", "as_of": "2027-02-01"})
+    llm = FakeLLM()
+    run(monkeypatch, llm, sheet_file(home, {**REAL, "as_of": "2027-02-02", "facts": facts}), "--update")
+    judge = next(c for c in llm.calls if c.schema is debate.UpdateVerdict)
+    assert "A new CFO." in judge.text and "41%" not in judge.text and "0.41" not in judge.text  # the old forecast is kept from the judge
+    page = next(p for p in (home / "runs").glob("*/transcript.md") if "What changed" in p.read_text()).read_text()
+    assert "What changed since 2026-12-29" in page and "41% to 60% over 12 months" in page
+    assert "- Share price: $84.20 to $101.04 (+20%)" in page and "- New: Filing 8-K, filed 2027-02-01: results" in page
+    assert "DEMO 3-month total return: -6.80%" not in page and "This has happened. One was named." in page
+
+
+def test_a_first_update_is_just_a_debate(home, monkeypatch, capsys):
+    run(monkeypatch, FakeLLM(), sheet_file(home), "--update")
+    assert "this is its first" in capsys.readouterr().out and only_run(home)[1]["previous"] is None
+
+
+def test_a_follow_up_changes_nothing_but_the_transcript(home, monkeypatch):
+    run(monkeypatch, FakeLLM(), sheet_file(home))
+    folder, before = only_run(home)
+    log = debate.LOG.read_text()
+    llm = FakeLLM(text="Debt is $9.9B [F18].")
+    run(monkeypatch, llm, "--ask", folder.name, "What does the bear say about debt?")
+    _, after = only_run(home)
+    assert "You are the BEAR" in llm.calls[0].system[1]["text"]
+    assert after["verdict"] == before["verdict"] and after["cost"] == before["cost"] and debate.LOG.read_text() == log
+    page = (folder / "transcript.md").read_text()
+    assert "Questions afterwards" in page and "$9.9B: not on the sheet" in page
+    with pytest.raises(LookupError, match="name who should answer"):
+        run(monkeypatch, llm, "--ask", folder.name, "What about debt?")
+
+
+def test_follow_ups_need_a_finished_debate(home, monkeypatch):
+    with pytest.raises(RuntimeError):
+        run(monkeypatch, FakeLLM(fail_on=[5]), sheet_file(home))
+    with pytest.raises(RuntimeError, match="isn't finished"):
+        run(monkeypatch, FakeLLM(), "--ask", only_run(home)[0], "Bull, why?")
+
+
+@pytest.mark.parametrize("args", [[], ["AAPL", "--score"], ["--score", "--resume", "x"], ["A", "B", "--drop", "F1"]])
+def test_commands_that_make_no_sense(monkeypatch, args):
+    with pytest.raises(SystemExit):
+        run(monkeypatch, FakeLLM(), *args)

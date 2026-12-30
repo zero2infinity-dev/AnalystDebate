@@ -20,6 +20,24 @@ whether the stock will beat SPY over 3, 6 and 12 months. Every number is checked
 Each debate is 18 model calls: 16 speeches, the judge, and one forecast made from the fact sheet alone, to compare with.
 `--no-baseline` skips that last one. `--judges 3` asks three judges, averages their forecasts and shows how far apart they were.
 
+## Debate a watchlist
+
+    python debate.py AAPL MSFT NVDA --budget 5
+
+The budget covers the whole list. If one stock fails, the others still run. The list ends with a table ranked by the 12-month
+forecast, saved as `runs/watchlist-<time>.md`, with the `--resume` command for anything unfinished.
+
+## Come back to a stock
+
+    python debate.py AAPL --update             # a new debate, plus what changed since the last one
+    python debate.py --ask <run folder> "Bear, what about the debt?"
+
+An update shows which facts moved, the old and new forecasts, and whether the thing that would have changed the judge's mind has
+happened. The new judge isn't shown the old forecast, so that it can't lean on it.
+
+A question goes to the analyst you name, under the same rules and number checks. It is one model call, and the answer is added to
+the end of the transcript. The verdict and the logged forecast stay as they were.
+
 ## Check the track record
 
     python debate.py --score              # no model calls
@@ -87,7 +105,7 @@ All five agents use the same model, and each verdict is logged with its name. Co
 
 ## Where to change things
 
-- `prompts.py`: the characters, house rules, rounds and judge.
+- `prompts.py`: the characters, house rules, rounds, judge and follow-up questions.
 - `factsheet.py`: what goes on the sheet.
 - `filings.py`: what is read from filings, and how quotes are picked and checked.
 - `factcheck.py`: number checks. Flags: `UNSUPPORTED`, `MISCITED`, `UNCITED`, `BAD_CALC`, `UNKNOWN_FACT`.

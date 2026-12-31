@@ -11,15 +11,17 @@ Needs Python 3.10 or newer (`python3 --version`). From this folder:
     source .venv/bin/activate
     pip install -r requirements.txt
 
-Then sign in with `ant auth login` ([ant CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart)), or set an API key:
+Then make your settings file and open it (`open -e` is for a Mac; any text editor will do):
 
-    export ANTHROPIC_API_KEY=your-key
+    cp config.example.ini config.ini
+    open -e config.ini
 
-The SEC refuses anonymous clients, so give it a contact address:
+Fill in `key` and `sec_contact`. To use another provider, change `provider` and `model` too. Git ignores `config.ini`, so your key stays
+on your computer.
 
-    export SEC_CONTACT=you@example.com
-
-In a new terminal window, activate the environment and set the variables again. The app does not read a `.env` file.
+What you fill in there wins over the terminal. Settings left empty can still come from `ANTHROPIC_API_KEY`, `SEC_CONTACT` or
+`ant auth login` ([ant CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart)). In a new terminal window, run
+`source .venv/bin/activate` again before a debate.
 
 ## Run
 
@@ -69,8 +71,8 @@ Before a debate starts, the app shows what it expects to cost and asks for a bud
 - `--resume` also works after a crash, a lost connection or Ctrl-C. Finished speeches are never paid for twice.
 - With Claude, each answer's length is capped so that the run stays inside the budget. Other providers differ on such limits,
   so there the budget is checked before each call, and calls already under way can go over it.
-- Prices are known for the current Claude Opus, Sonnet and Fable models. For any other model, set `DEBATE_PRICE_INPUT` and
-  `DEBATE_PRICE_OUTPUT`, in dollars per million tokens. The cost shown is worked out from these, so your bill is the final word.
+- Prices are known for the current Claude Opus, Sonnet and Fable models. For any other model, set `price_input` and
+  `price_output` in `config.ini`, in dollars per million tokens. The cost shown is worked out from these, so your bill is the final word.
 
 ## Choose what goes on the sheet
 
@@ -88,23 +90,19 @@ The sheet ends with a list of what could not be found, so that the analysts and 
 
 ## Use another model
 
-Set these in the terminal before you run a debate:
+In `config.ini`, set `provider`, `model` and `key`:
 
-    export DEBATE_BASE_URL=https://openrouter.ai/api/v1
-    export DEBATE_MODEL=...      # the model ID, exactly as the provider writes it
-    export DEBATE_API_KEY=...    # that provider's key; never commit it
-
-This works with providers that offer an OpenAI-style chat completions API:
-
-| Provider | DEBATE_BASE_URL |
+| provider | |
 |---|---|
-| OpenAI | `https://api.openai.com/v1` |
-| OpenRouter | `https://openrouter.ai/api/v1` |
-| Google Gemini | `https://generativelanguage.googleapis.com/v1beta/openai/` |
-| Ollama, on your computer | `http://localhost:11434/v1` (any text works as the key) |
+| `claude` | the default; `model` can be left empty |
+| `openai`, `openrouter`, `gemini` | need `model` and `key` |
+| `ollama` | runs on your computer; needs `model`, no key |
+| a web address | any other provider with an OpenAI-style chat completions API, such as `https://api.example.com/v1` |
 
-To go back to Claude, `unset DEBATE_BASE_URL DEBATE_MODEL DEBATE_API_KEY`. To use a different Claude model, set only `DEBATE_MODEL`;
-the key is still `ANTHROPIC_API_KEY`. The model must accept the effort setting.
+To set a budget with a model that isn't Claude, fill in `price_input` and `price_output` as well. A different Claude model must accept
+the effort setting.
+
+Without a `config.ini`, the same settings can come from the terminal: `DEBATE_BASE_URL`, `DEBATE_MODEL` and `DEBATE_API_KEY`.
 
 All five agents use the same model, and each verdict is logged with its name. Compare track records per model.
 
@@ -118,6 +116,7 @@ All five agents use the same model, and each verdict is logged with its name. Co
 
 ## Where to change things
 
+- `config.ini`: provider, model, key, prices and SEC contact. `config.py` reads it.
 - `prompts.py`: the characters, house rules, rounds, judge and follow-up questions.
 - `factsheet.py`: what goes on the sheet.
 - `filings.py`: what is read from filings, and how quotes are picked and checked.

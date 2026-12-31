@@ -2,6 +2,8 @@
 __pycache__/
 .pytest_cache/
 .env
+# holds your key; config.example.ini is the one to share
+config.ini
 *.zip
 # fetched sheets; each run keeps its own copy
 sheets/*

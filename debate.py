@@ -14,6 +14,7 @@
 import argparse
 import json
 import math
+import os
 import re
 import sys
 import threading
@@ -26,6 +27,7 @@ import anthropic
 import openai
 from pydantic import BaseModel, Field
 
+import config
 import factsheet
 import filings
 import page
@@ -385,7 +387,7 @@ def set_budget(llm, budget, expected, source, ask=None):
     if not llm.prices:
         if budget:
             raise RuntimeError(f"No prices known for {llm.model}, so a budget can't be kept. "
-                               "Set DEBATE_PRICE_INPUT and DEBATE_PRICE_OUTPUT, in dollars per million tokens.")
+                               "Set price_input and price_output in config.ini (or DEBATE_PRICE_INPUT and DEBATE_PRICE_OUTPUT), in dollars per million tokens.")
         return
     if expected is not None:
         print(f"Expected cost: about ${expected:.2f} ({source})")
@@ -578,11 +580,14 @@ def main():
     facts.add_argument("--peers", metavar="MSFT,GOOGL", default="", help=f"up to {factsheet.MAX_PEERS} companies to compare with")
     facts.add_argument("--drop", metavar="F27,F31", default="", help="leave these facts off the sheet")
     facts.add_argument("--update", action="store_true", help="show what changed since the last debate on this stock")
-    a = ap.parse_args()
+    # A Mac's terminal passes a pasted "# comment" on as arguments, so stop reading at the #.
+    args = sys.argv[1:]
+    a = ap.parse_args(args[:args.index("#")] if "#" in args else args)
     if bool(a.stocks) + bool(a.resume) + bool(a.ask) + a.score != 1:
         ap.error("give one of: stocks, --resume, --ask or --score")
     if a.drop and len(a.stocks) != 1:
         ap.error("--drop works on one stock at a time, because fact IDs differ between sheets")
+    config.apply(HERE / "config.ini", os.environ)
     ask = input if sys.stdin.isatty() and not a.yes else None
 
     if a.score:
@@ -657,7 +662,7 @@ def debate_stocks(a, ask):
 def explain(e):
     """One line for an error the user can do something about, or None for a bug."""
     if isinstance(e, anthropic.AuthenticationError):
-        return "Claude rejected the credentials. Check ANTHROPIC_API_KEY."
+        return "Claude rejected the credentials. Check the key in config.ini, or ANTHROPIC_API_KEY."
     if isinstance(e, anthropic.RateLimitError):
         return "Rate limited, even after retries. Try again in a few minutes."
     if isinstance(e, anthropic.APIStatusError):
@@ -665,15 +670,15 @@ def explain(e):
     if isinstance(e, anthropic.APIConnectionError):
         return f"Could not reach the Claude API: {e}"
     if isinstance(e, openai.AuthenticationError):
-        return "The provider rejected the key. Check DEBATE_API_KEY and DEBATE_BASE_URL."
+        return "The provider rejected the key. Check the key and provider in config.ini, or DEBATE_API_KEY and DEBATE_BASE_URL."
     if isinstance(e, openai.RateLimitError):
         return f"The provider refused more requests (rate limit or no credit): {e.message}"
     if isinstance(e, openai.APIStatusError):
         return f"Provider error {e.status_code}: {e.message}"
     if isinstance(e, openai.APIConnectionError):
-        return f"Could not reach the provider at DEBATE_BASE_URL: {e}"
+        return f"Could not reach the provider. Check its address in config.ini or DEBATE_BASE_URL: {e}"
     if isinstance(e, TypeError) and "authentication method" in str(e):
-        return "Not signed in to the Claude API. See 'Set up' in README.md."
+        return "No Claude key found. Add one to config.ini. See 'Set up' in README.md."
     if isinstance(e, (LookupError, RuntimeError, OSError)):
         return str(e)
     return None

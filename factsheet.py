@@ -158,7 +158,7 @@ def latest_filings(cik, recent, missing):
 def sec_facts(ticker, missing, read_filings=True):
     """Returns (rows for the sheet, filings with their text)."""
     if not os.environ.get("SEC_CONTACT"):
-        raise LookupError("set SEC_CONTACT to your email address; the SEC refuses anonymous clients")
+        raise LookupError("set sec_contact in config.ini to your email address; the SEC refuses anonymous clients")
     index = sec_json("https://www.sec.gov/files/company_tickers.json")
     cik = next((r["cik_str"] for r in index.values() if r["ticker"] == ticker.replace(".", "-")), None)
     if cik is None:

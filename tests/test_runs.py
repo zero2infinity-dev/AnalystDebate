@@ -373,3 +373,8 @@ def test_calls_go_one_by_one_when_money_is_short():
     with pytest.raises(models.BudgetReached):
         debate.debate(SHEET, llm, say=lambda *_: None)
     assert not client.sent
+
+
+def test_a_pasted_comment_is_ignored(home, monkeypatch):
+    run(monkeypatch, FakeLLM(), sheet_file(home), "--budget", "9", "#", "stop", "before", "$9")
+    assert only_run(home)[1]["verdict"]

@@ -163,8 +163,8 @@ def _facts(sheet):
             f'<tbody>{"".join(rows)}</tbody></table>{missing}')
 
 
-def render(state, word, months, roles):
-    """The whole page. `word` is the verdict in words, as in the transcript."""
+def render(state, word, months, roles, took=None):
+    """The whole page. `word` is the verdict in words, as in the transcript; `took` is the time taken, in words."""
     sheet, v = state["sheet"], state["verdict"]
     known, bench = {f["id"] for f in sheet["facts"]}, sheet["benchmark"]["ticker"]
     headline = {"BEATS the benchmark": f"likely to beat {bench}", "LAGS the benchmark": f"likely to lag {bench}"}.get(word, f"no edge over {bench}")
@@ -210,7 +210,7 @@ def render(state, word, months, roles):
 <body>
 <header>
 <h1>{esc(sheet['name'])}: {esc(headline)}</h1>
-<p class="soft">Four AI analysts debated {esc(sheet['ticker'])} and an AI judge made the forecast. Data as of {esc(sheet['as_of'])}.</p>
+<p class="soft">Four AI analysts debated {esc(sheet['ticker'])} and an AI judge made the forecast. Data as of {esc(sheet['as_of'])}.{f' Time taken: {esc(took)}.' if took else ''}</p>
 <p class="notice">{demo}This is not investment advice.</p>
 {_odds(state, months)}
 </header>

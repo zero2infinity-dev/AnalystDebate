@@ -33,6 +33,9 @@ What you fill in there wins over the terminal. Settings left empty can still com
 Each debate is up to 19 model calls: one to pick quotes from filings, 16 speeches, the judge, and one forecast made from the
 fact sheet alone, to compare with. `--no-baseline` skips that last one. `--judges 3` asks three judges, averages their forecasts and shows how far apart they were.
 
+The time taken is shown at the end and saved with the run. It covers fetching the data and the debate, added up over every `--resume`,
+without the gaps in between or the wait for your answer about the budget.
+
 ## Debate a watchlist
 
     python debate.py AAPL MSFT NVDA --budget 5

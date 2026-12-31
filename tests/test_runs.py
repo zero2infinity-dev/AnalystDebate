@@ -293,8 +293,8 @@ def test_a_watchlist_shares_one_budget_and_ranks_what_finished(home, monkeypatch
     with pytest.raises(SystemExit, match="budget"):
         run(monkeypatch, FakeLLM(), *paths, "--budget", "2.5")
     out = capsys.readouterr().out
-    assert "| AAA | BEATS the benchmark | 45% | 50% | 60% |" in out
-    assert "| BBB | Not finished |  |  |  | --resume BBB-" in out and "| CCC | Not finished |  |  |  | not started |" in out
+    assert "| AAA | BEATS the benchmark | 45% | 50% | 60% | under 1 s |" in out
+    assert "| BBB | Not finished |  |  |  |  | --resume BBB-" in out and "| CCC | Not finished |  |  |  |  | not started |" in out
     assert len(list((home / "runs").glob("watchlist-*.md"))) == 1
 
 
@@ -308,7 +308,7 @@ def test_one_bad_ticker_or_failed_call_does_not_stop_a_watchlist(home, monkeypat
 
 def test_ranking_puts_the_best_first():
     def state(p):
-        return {"verdict": answer(debate.Verdict, prob_beats_12m=p).model_dump()}
+        return {"seconds": 5, "verdict": answer(debate.Verdict, prob_beats_12m=p).model_dump()}
     table = debate.ranking([("LOW", state(0.2), ""), ("NONE", None, "x"), ("HIGH", state(0.8), "")])
     assert table.index("HIGH") < table.index("LOW") < table.index("NONE")
 
@@ -378,3 +378,48 @@ def test_calls_go_one_by_one_when_money_is_short():
 def test_a_pasted_comment_is_ignored(home, monkeypatch):
     run(monkeypatch, FakeLLM(), sheet_file(home), "--budget", "9", "#", "stop", "before", "$9")
     assert only_run(home)[1]["verdict"]
+
+
+@pytest.mark.parametrize("seconds, words", [(None, None), (0.2, "under 1 s"), (59.4, "59 s"), (59.6, "1 min 0 s"), (272, "4 min 32 s"),
+                                            (3599.7, "1 h 0 min"), (3900, "1 h 5 min")])
+def test_duration(seconds, words):
+    assert debate.duration(seconds) == words
+
+
+class Clock:
+    """Each model call takes ten seconds."""
+
+    def __init__(self, llm):
+        self.llm, self.start = llm, 1000
+
+    def monotonic(self):
+        return self.start + 10 * len(self.llm.calls)
+
+
+def test_time_adds_up_over_a_resume_and_reaches_every_output(home, monkeypatch, capsys):
+    llm = FakeLLM(fail_on=[9])
+    monkeypatch.setattr(debate, "time", Clock(llm))
+    with pytest.raises(RuntimeError):
+        run(monkeypatch, llm, sheet_file(home))
+    folder, state = only_run(home)
+    assert state["seconds"] == 120 and "Time so far: 2 min 0 s" in capsys.readouterr().err
+    llm = FakeLLM()
+    clock = Clock(llm)
+    clock.start = 99999  # long after: the gap must not count
+    monkeypatch.setattr(debate, "time", clock)
+    run(monkeypatch, llm, "--resume", folder.name)
+    assert only_run(home)[1]["seconds"] == 120 + 70
+    assert "Time taken: 3 min 10 s" in capsys.readouterr().out
+    for name in ("transcript.md", "transcript.html"):
+        assert "Time taken: 3 min 10 s." in (folder / name).read_text()
+
+
+def test_a_debate_begun_before_times_were_kept(home, monkeypatch, capsys):
+    with pytest.raises(RuntimeError):
+        run(monkeypatch, FakeLLM(fail_on=[9]), sheet_file(home))
+    folder, state = only_run(home)
+    del state["seconds"]
+    (folder / "debate.json").write_text(json.dumps(state))
+    capsys.readouterr()
+    run(monkeypatch, FakeLLM(), "--resume", folder.name)
+    assert "Time taken" not in capsys.readouterr().out + (folder / "transcript.md").read_text()

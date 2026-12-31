@@ -173,3 +173,7 @@ Nothing carries over except the shared budget. Each stock has its own fact sheet
 
 Speeches are never trimmed. In the first 16 real debates, the largest judge call was roughly 13,000 to 21,000 tokens. NVIDIA lists
 [up to 1M](https://build.nvidia.com/nvidia/nemotron-3-ultra-550b-a55b/modelcard) for Nemotron 3 Ultra, but gives no figure we could find for its hosted service.
+
+## License
+
+[MIT](LICENSE)

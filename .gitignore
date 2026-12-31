@@ -8,3 +8,6 @@ config.ini
 # fetched sheets; each run keeps its own copy
 sheets/*
 !sheets/demo.json
+# your own debate results
+runs/
+verdicts.jsonl

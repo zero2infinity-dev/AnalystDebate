@@ -4,7 +4,7 @@ Ideas for making AI Analyst Debate Club more useful, in the order I would build 
 
 **Who this is for.** I assumed two kinds of user: the person who runs debates, and the people who read the published transcript. The app has no usage data or feedback to draw on, so the order is my judgement.
 
-**Not listed.** Choosing the provider, model and key is already in [PR 1](https://github.com/zero2infinity-dev/AnalystDebate/pull/1), which is open.
+**Not listed.** Choosing the provider, model and key is already built in; see "Use another model" in the README.
 
 **Size.** S is a small change to one file. M is a new command or module with tests. L touches several parts or adds something to maintain.
 

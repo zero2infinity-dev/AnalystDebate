@@ -58,14 +58,14 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
-def run(monkeypatch, llm, *args, budget="none"):
+def run(monkeypatch, llm, *args, budget="none", start=None):
     """Runs the command, with no budget unless the test is about budgets."""
     if budget and "--budget" not in args and llm.prices:
         args = ("--budget", budget, *args)
     monkeypatch.setattr(debate, "connect", lambda: llm)
     monkeypatch.setattr(debate.os, "environ", {})
     monkeypatch.setattr(sys, "argv", ["debate.py", *map(str, args)])
-    debate.main()
+    (start or debate.main)()
 
 
 def only_run(home):
@@ -418,10 +418,10 @@ class Clock:
 def test_time_adds_up_over_a_resume_and_reaches_every_output(home, monkeypatch, capsys):
     llm = FakeLLM(fail_on=[9])
     monkeypatch.setattr(debate, "time", Clock(llm))
-    with pytest.raises(RuntimeError):
-        run(monkeypatch, llm, sheet_file(home))
+    with pytest.raises(SystemExit, match="line dropped\nTime taken: 2 min 0 s, without a verdict"):
+        run(monkeypatch, llm, sheet_file(home), start=debate.cli)
     folder, state = only_run(home)
-    assert state["seconds"] == 120 and "Time so far: 2 min 0 s" in capsys.readouterr().err
+    assert state["seconds"] == 120
     llm = FakeLLM()
     clock = Clock(llm)
     clock.start = 99999  # long after: the gap must not count
@@ -441,4 +441,34 @@ def test_a_debate_begun_before_times_were_kept(home, monkeypatch, capsys):
     (folder / "debate.json").write_text(json.dumps(state))
     capsys.readouterr()
     run(monkeypatch, FakeLLM(), "--resume", folder.name)
-    assert "Time taken" not in capsys.readouterr().out + (folder / "transcript.md").read_text()
+    assert "(this session only: earlier time wasn't recorded)" in capsys.readouterr().out
+    assert "Time taken" not in (folder / "transcript.md").read_text()
+
+
+def test_the_time_is_shown_when_the_judge_fails(home, monkeypatch):
+    with pytest.raises(SystemExit, match="line dropped\nTime taken: .*, without a verdict"):
+        run(monkeypatch, FakeLLM(fail_on=[17]), sheet_file(home), start=debate.cli)
+    folder, state = only_run(home)
+    del state["seconds"]  # a debate begun by an older version, continued and failing again
+    (folder / "debate.json").write_text(json.dumps(state))
+    with pytest.raises(SystemExit, match="Time taken: .*, without a verdict .this session only"):
+        run(monkeypatch, FakeLLM(fail_on=[1]), "--resume", folder.name, start=debate.cli)
+
+
+def test_the_time_is_shown_when_the_data_cannot_be_fetched(home, monkeypatch):
+    with pytest.raises(SystemExit, match="missing.json'\nTime taken: "):
+        run(monkeypatch, FakeLLM(), home / "missing.json", start=debate.cli)
+
+
+def test_the_time_is_shown_after_ctrl_c_and_after_a_bug(monkeypatch, capsys):
+    def fails_with(error):
+        def main():
+            raise error
+        monkeypatch.setattr(debate, "main", main)
+    fails_with(KeyboardInterrupt())
+    with pytest.raises(SystemExit, match="Stopped.\nTime taken: "):
+        debate.cli()
+    fails_with(ZeroDivisionError())
+    with pytest.raises(ZeroDivisionError):
+        debate.cli()
+    assert "Time taken: " in capsys.readouterr().err

@@ -492,6 +492,13 @@ def publish(folder, state):
     (folder / "transcript.html").write_text(page.render(state, call(state["verdict"])[0], MONTHS, ROLES, duration(state["seconds"])), encoding="utf-8")
 
 
+def time_note(state, started):
+    ending = "" if state["verdict"] else ", without a verdict"
+    if state["seconds"] is not None:
+        return f"Time taken: {duration(state['seconds'])}{ending}"
+    return f"Time taken: {duration(time.monotonic() - started)}{ending} (this session only: earlier time wasn't recorded)"
+
+
 def run_debate(folder, state, llm):
     """Run or finish one debate, then write its transcript and log its forecast."""
     before, spent = state["cost"], llm.spent
@@ -507,10 +514,9 @@ def run_debate(folder, state, llm):
     save()
     try:
         debate(state["sheet"], llm, state=state, save=save)
-    except (Exception, KeyboardInterrupt):
+    except (Exception, KeyboardInterrupt) as e:
         save()
-        if state["seconds"] is not None:
-            print(f"\nTime so far: {duration(state['seconds'])}", file=sys.stderr)
+        e.time_note = time_note(state, started)  # shown last, under the reason it stopped
         print(f"\nWhat was finished is saved. To carry on: python debate.py --resume {folder.name}", file=sys.stderr)
         raise
     sheet, verdict = state["sheet"], state["verdict"]
@@ -524,8 +530,7 @@ def run_debate(folder, state, llm):
     if state["previous"]:
         print("\n" + "\n\n".join(update_lines(state)))
     print(f"\nWeb page: {folder / 'transcript.html'}\nTranscript: {folder / 'transcript.md'}")
-    if state["seconds"] is not None:
-        print(f"Time taken: {duration(state['seconds'])}")
+    print(time_note(state, started))
     print(f"API cost: about ${state['cost']:.2f}" if state["cost"] is not None
           else f"API cost: see your provider's dashboard ({state['model']})")
 
@@ -555,7 +560,7 @@ def run_all(states, failed, llm, fetching=0):
             why = "stopped" if isinstance(e, KeyboardInterrupt) else explain(e)
             if why is None:
                 raise
-            print(f"{ticker}: {why}", file=sys.stderr)
+            print(f"{ticker}: {why}\n{getattr(e, 'time_note', '')}".rstrip(), file=sys.stderr)
             rows.append((ticker, None, f"--resume {folder.name}"))
             if not isinstance(e, RuntimeError) or isinstance(e, BudgetReached):
                 stop = why
@@ -726,13 +731,19 @@ def explain(e):
     return None
 
 
-if __name__ == "__main__":
+def cli():
+    """main(), with errors explained and the time taken shown however it ends."""
+    started = time.monotonic()
     try:
         main()
-    except KeyboardInterrupt:
-        sys.exit("Stopped.")
-    except Exception as e:
-        message = explain(e)
+    except (Exception, KeyboardInterrupt) as e:
+        message = "Stopped." if isinstance(e, KeyboardInterrupt) else explain(e)
+        took = getattr(e, "time_note", None) or f"Time taken: {duration(time.monotonic() - started)}"
         if message is None:
+            print(took, file=sys.stderr)
             raise
-        sys.exit(message)
+        sys.exit(f"{message}\n{took}")
+
+
+if __name__ == "__main__":
+    cli()

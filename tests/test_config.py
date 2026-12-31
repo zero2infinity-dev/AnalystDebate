@@ -1,6 +1,7 @@
 import shutil
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -63,6 +64,7 @@ def test_ollama_and_web_addresses(tmp_path):
 
 @pytest.mark.parametrize("text, message", [
     ("provider = opnai", "Use one of claude"), ("provider = openai\nmodel = m", "fill in key"), ("provider = gemini\nkey = secret", "fill in model"),
+    ("provider = claude\nbase_url = https://x", "Leave it empty for claude"), ("provider = nvidia\nbase_url = x\nmodel = m\nkey = k", "must start with"),
     ("api_key = secret", "doesn't know: api_key"), ("provider = claude\nsecret", "line 3"), ("key = secret\nkey = secret", "line 3")])
 def test_mistakes_are_explained_without_showing_the_key(tmp_path, text, message):
     with pytest.raises(RuntimeError, match=message) as e:
@@ -75,3 +77,34 @@ def test_a_key_pasted_above_the_heading(tmp_path):
     with pytest.raises(RuntimeError, match="line 1") as e:
         config.apply(tmp_path / "config.ini", {})
     assert "secret" not in str(e.value)
+
+
+def test_nvidia_with_or_without_its_address(tmp_path):
+    rest = "\nmodel = maker/model\nkey = nvapi-k"
+    # Written with colons and quotes, as in a YAML file.
+    for text in ("provider = nvidia", "provider: nvidia\nbase_url: 'https://integrate.api.nvidia.com/v1'", "provider = https://integrate.api.nvidia.com/v1/"):
+        env = applied(tmp_path, text + rest)
+        assert env["DEBATE_BASE_URL"].rstrip("/") == models.NVIDIA_URL and env["DEBATE_API_KEY"] == "nvapi-k"
+        assert models.connect(env).sends_limit
+
+
+def test_any_provider_with_a_base_url(tmp_path):
+    env = applied(tmp_path, "provider = someone\nbase_url = https://api.example.com/v1\nmodel = m\nkey = k")
+    assert env["DEBATE_BASE_URL"] == "https://api.example.com/v1" and not models.connect(env).sends_limit
+
+
+def reply(reason, used):
+    message = SimpleNamespace(content="Hi")
+    return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason=reason)],
+                           usage=SimpleNamespace(prompt_tokens=100, completion_tokens=used))
+
+
+def test_nvidia_is_told_how_long_an_answer_may_be():
+    sent, answers = [], [reply("stop", 5), reply("length", 5000)]
+    llm = models.OpenAICompatible(models.NVIDIA_URL, "m", "k", {"input": 1, "cache_write": 1, "cache_read": 1, "output": 10})
+    llm.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **a: sent.append(a) or answers.pop(0))))
+    assert llm.ask("s", "t", "medium") == "Hi" and sent[0]["max_tokens"] == models.MAX_TOKENS
+    llm.limit = llm.spent + 0.07
+    with pytest.raises(models.BudgetReached):
+        llm.ask("s", "t", "medium", allowance=llm.share())
+    assert sent[1]["max_tokens"] < 7000 and llm.spent < llm.limit

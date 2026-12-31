@@ -69,8 +69,8 @@ Before a debate starts, the app shows what it expects to cost and asks for a bud
 - If the budget runs out, the debate stops and what was finished is kept. Carry on with `python debate.py --resume <run folder>`;
   `--budget` then covers only what is still to be spent.
 - `--resume` also works after a crash, a lost connection or Ctrl-C. Finished speeches are never paid for twice.
-- With Claude, each answer's length is capped so that the run stays inside the budget. Other providers differ on such limits,
-  so there the budget is checked before each call, and calls already under way can go over it.
+- With Claude, each answer's length is capped so that the run stays inside the budget. NVIDIA's are capped too. Other providers
+  differ on such limits, so there the budget is checked before each call, and calls already under way can go over it.
 - Prices are known for the current Claude Opus, Sonnet and Fable models. For any other model, set `price_input` and
   `price_output` in `config.ini`, in dollars per million tokens. The cost shown is worked out from these, so your bill is the final word.
 
@@ -95,9 +95,11 @@ In `config.ini`, set `provider`, `model` and `key`:
 | provider | |
 |---|---|
 | `claude` | the default; `model` can be left empty |
-| `openai`, `openrouter`, `gemini` | need `model` and `key` |
+| `openai`, `openrouter`, `gemini`, `nvidia` | need `model` and `key` |
 | `ollama` | runs on your computer; needs `model`, no key |
-| a web address | any other provider with an OpenAI-style chat completions API, such as `https://api.example.com/v1` |
+| any other name | also needs `base_url`, the address of an OpenAI-style chat completions API, such as `https://api.example.com/v1` |
+
+NVIDIA's model IDs are on [build.nvidia.com](https://build.nvidia.com) and include the maker's name, as in `maker/model`.
 
 To set a budget with a model that isn't Claude, fill in `price_input` and `price_output` as well. A different Claude model must accept
 the effort setting.

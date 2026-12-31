@@ -23,6 +23,7 @@ PRICES = {
     "claude-sonnet-5-5": _prices(2, 10, 0.10),
     "claude-fable-5-2": _prices(8, 40, 0.20),
 }
+NVIDIA_URL = "https://integrate.api.nvidia.com/v1"
 MAX_TOKENS = 16000  # the longest answer allowed, thinking included
 # The shortest limit worth sending. Below this an answer may be cut off, which costs money and gives nothing.
 MIN_TOKENS = {"medium": 4000, "high": 6000}
@@ -132,10 +133,13 @@ class OpenAICompatible(Meter):
 
     def __init__(self, base_url, model, key, prices=None):
         super().__init__(model, prices)
-        self.client = openai.OpenAI(base_url=base_url, api_key=key)
+        # Free tiers allow only so many requests a minute, so keep trying for longer than the usual two times.
+        self.client = openai.OpenAI(base_url=base_url, api_key=key, max_retries=6)
+        # NVIDIA has been reported to cut answers short unless the request says how long they may be.
+        self.sends_limit = base_url.rstrip("/") == NVIDIA_URL
 
     def ask(self, system, text, effort, schema=None, allowance=None):
-        # Effort, output limits and enforced schemas differ between providers, so none are sent.
+        # Effort, output limits and enforced schemas differ between providers, so none are sent, but for NVIDIA's limit.
         # The schema goes in the prompt and pydantic checks the answer.
         # Without an output limit the budget can only be checked before each call, not during it.
         chars = _length(system, text, schema)
@@ -145,9 +149,9 @@ class OpenAICompatible(Meter):
             text += ("\n\nReply with one JSON object and nothing else, matching this JSON schema:\n"
                      + json.dumps(schema.model_json_schema()))
         for attempt in (1, 2):
-            self.max_tokens(chars, effort, allowance)
+            limit = self.max_tokens(chars, effort, allowance)
             r = self.client.chat.completions.create(
-                model=self.model, messages=[{"role": "system", "content": system}, {"role": "user", "content": text}])
+                **({"max_tokens": limit} if self.sends_limit else {}), model=self.model, messages=[{"role": "system", "content": system}, {"role": "user", "content": text}])
             if not r.choices:
                 raise RuntimeError(f"{self.model} returned no answer")
             choice = r.choices[0]
@@ -160,6 +164,8 @@ class OpenAICompatible(Meter):
                     allowance -= spent
             # Some open models put their reasoning in the answer.
             out = re.sub(r"^\s*<think>.*?</think>", "", choice.message.content or "", flags=re.S).strip()
+            if choice.finish_reason == "length" and self.sends_limit and limit < MAX_TOKENS:
+                raise BudgetReached("Stopped at the budget: what was left did not cover a full answer.")
             if choice.finish_reason != "stop" or not out:
                 raise RuntimeError(f"{self.model} stopped without a usable answer ({choice.finish_reason})")
             if not schema:

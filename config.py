@@ -8,9 +8,10 @@ PROVIDERS = {
     "openai": "https://api.openai.com/v1",
     "openrouter": "https://openrouter.ai/api/v1",
     "gemini": "https://generativelanguage.googleapis.com/v1beta/openai/",
+    "nvidia": models.NVIDIA_URL,
     "ollama": "http://localhost:11434/v1",
 }
-SETTINGS = ("provider", "model", "key", "sec_contact", "price_input", "price_output")
+SETTINGS = ("provider", "base_url", "model", "key", "sec_contact", "price_input", "price_output")
 
 
 def read(path):
@@ -42,8 +43,14 @@ def apply(path, env):
         return
     provider = given.get("provider", "claude")
     base_url = provider if provider.startswith(("https://", "http://")) else PROVIDERS.get(provider.lower(), "")
+    if "base_url" in given:
+        if base_url is None:
+            raise RuntimeError(f"{path.name}: base_url is for other providers. Leave it empty for claude.")
+        base_url = given["base_url"]
+        if not base_url.startswith(("https://", "http://")):
+            raise RuntimeError(f"{path.name}: base_url must start with https://.")
     if base_url == "":
-        raise RuntimeError(f"{path.name}: provider is {provider!r}. Use one of {', '.join(PROVIDERS)}, or a web address starting with https://.")
+        raise RuntimeError(f"{path.name}: provider is {provider!r}. Use one of {', '.join(PROVIDERS)}, or fill in base_url.")
     key = given.get("key") or ("ollama" if provider.lower() == "ollama" else None)
     if base_url:
         for name, value in (("model", given.get("model")), ("key", key)):

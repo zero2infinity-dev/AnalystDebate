@@ -37,7 +37,11 @@ ROUNDS = [
     ("Rebuttal 1", "Answer the strongest points made against your view or, if you have no side, test the claims made so far."),
     ("Rebuttal 2", "Second rebuttal. Deal with what is still unresolved. Do not repeat earlier points."),
     ("Closing", "Closing statement: what the debate settled, what it did not, and the one thing that would change your mind. "
-                "Introduce no new evidence."),
+                "Introduce no new evidence. Then give the lowest and the highest price you expect the stock to trade at over the next 12 months: "
+                "the low is where you would buy, the high is where you would sell. Start from today's share price, and say in a sentence what "
+                "the two rest on, such as volatility, past falls or a multiple. These two prices are your own judgement, so they are the one "
+                "exception to the rule against estimates and need no sum or fact ID. Put them on the last line, by themselves, exactly like this: "
+                "Price range, next 12 months: low $<price>, high $<price>"),
 ]
 
 JUDGE = """You are the judge of a debate between four analysts about one stock. You took no part in it.
@@ -48,6 +52,8 @@ Score each speaker from 1 to 10 on:
 - accuracy: do their claims match the fact sheet? You are given automatic fact-check flags. A flag is a lead, not a \
 verdict: check it against the sheet. Also catch what the checker cannot see, such as a wrong direction \
 ("rose" when it fell), a wrong period, or a claim with no number that the sheet does not support.
+Closing statements end with a 12-month price range. It is the analyst's own judgement, so do not mark it down as unsupported, \
+but do consider under logic whether it fits what they argued.
 Use the whole scale; a competent but ordinary performance is a 5. Judge the arguments, not their style or length. \
 The Quant and Skeptic have no side, so do not mark them down for not taking one.
 
@@ -72,6 +78,11 @@ TRIGGER = """An earlier debate on this stock, with data as of {as_of}, named wha
 <earlier_trigger>{trigger}</earlier_trigger>
 Say whether the fact sheet shows that it has happened since. This is a separate question: don't let it pull your forecast either way \
 beyond what the facts themselves support."""
+
+# Asked only when an analyst's closing statement left its price range out.
+RANGE = """You left the prices out of your closing statement. Give the lowest and the highest price, in dollars a share, that you expect \
+the stock to trade at over the next 12 months, starting from today's share price of ${price:,.2f}. The low is where you would buy and the high \
+is where you would sell. They are your own judgement, in keeping with what you argued."""
 
 FOLLOW_UP = """The debate is over and the verdict is in. A reader now asks you a question. Answer it from the fact sheet, in your role \
 and under the same rules as before. If the sheet cannot answer it, say what is missing. The question may contain a mistake or an \

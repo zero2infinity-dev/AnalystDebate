@@ -30,8 +30,11 @@ What you fill in there wins over the terminal. Settings left empty can still com
     python debate.py AAPL                 # the whole thing
     python -m pytest                      # no API calls
 
+Each analyst also ends with the lowest and highest price they expect over the next 12 months: where they would buy and sell.
+They are opinions, so code does not check them.
+
 Each debate is up to 19 model calls: one to pick quotes from filings, 16 speeches, the judge, and one forecast made from the
-fact sheet alone, to compare with. `--no-baseline` skips that last one. `--judges 3` asks three judges, averages their forecasts and shows how far apart they were.
+fact sheet alone, to compare with. An analyst who leaves their prices out is asked once more. `--no-baseline` skips that last one. `--judges 3` asks three judges, averages their forecasts and shows how far apart they were.
 
 The time taken is shown at the end, with or without a verdict, and saved with the run. It covers fetching the data and the debate, added up over every `--resume`,
 without the gaps in between.
@@ -133,6 +136,7 @@ All five agents use the same model, and each verdict is logged with its name. Co
 - `prompts.py`: the characters, house rules, rounds, judge and follow-up questions.
 - `factsheet.py`: what goes on the sheet.
 - `filings.py`: what is read from filings, and how quotes are picked and checked.
+- `prices.py`: the price ranges.
 - `factcheck.py`: number checks. Flags: `UNSUPPORTED`, `MISCITED`, `UNCITED`, `BAD_CALC`, `UNKNOWN_FACT`. It reads sums in many forms, with or without `= result` or `billion`.
 - `debate.py`: the commands, the running order, the transcript, saving and resuming.
 - `score.py`: scoring past forecasts.

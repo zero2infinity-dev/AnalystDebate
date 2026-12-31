@@ -24,7 +24,7 @@ def answer(schema, **changes):
     """A valid answer to any of the app's schemas."""
     known = {**{r: SCORE for r in ("bull", "bear", "quant", "skeptic")}, "prob_beats_3m": 0.45, "prob_beats_6m": 0.5,
              "prob_beats_12m": 0.6, "reasoning": "Because.", "would_change_my_mind": "A new CFO.",
-             "trigger_happened": "yes", "trigger_note": "One was named.", **changes}
+             "trigger_happened": "yes", "trigger_note": "One was named.", "low": 60, "high": 120, **changes}
     return schema.model_validate({k: known[k] for k in schema.model_fields})
 
 
@@ -33,6 +33,7 @@ class FakeLLM(models.Meter):
 
     def __init__(self, fail_on=(), cost=0.1, prices=PRICES, text="Revenue was $4.85B [F6].", **changes):
         super().__init__("fake", prices)
+        self.prices_line = "\n\nPrice range, next 12 months: low $70.00, high $110.00"
         self.calls, self.fail_on, self.each, self.text, self.changes = [], set(fail_on), cost, text, changes
 
     def ask(self, system, text, effort, schema=None, allowance=None):
@@ -46,7 +47,7 @@ class FakeLLM(models.Meter):
         self.charge(self.each)
         if schema and "quotes" in schema.model_fields:
             return schema.model_validate({"quotes": self.changes.get("quotes", [])})
-        return answer(schema, **self.changes) if schema else self.text
+        return answer(schema, **self.changes) if schema else self.text + (self.prices_line if "Price range" in text else "")
 
 
 @pytest.fixture(autouse=True)
@@ -312,8 +313,8 @@ def test_a_watchlist_shares_one_budget_and_ranks_what_finished(home, monkeypatch
     with pytest.raises(SystemExit, match="budget"):
         run(monkeypatch, FakeLLM(), *paths, "--budget", "2.5")
     out = capsys.readouterr().out
-    assert "| AAA | BEATS the benchmark | 45% | 50% | 60% | under 1 s |" in out
-    assert "| BBB | Not finished |  |  |  |  | --resume BBB-" in out and "| CCC | Not finished |  |  |  |  | not started |" in out
+    assert "| AAA | BEATS the benchmark | 45% | 50% | 60% | $70.00 to $110.00 | under 1 s |" in out
+    assert "| BBB | Not finished |  |  |  |  |  | --resume BBB-" in out and "| CCC | Not finished |  |  |  |  |  | not started |" in out
     assert len(list((home / "runs").glob("watchlist-*.md"))) == 1
 
 
@@ -327,7 +328,7 @@ def test_one_bad_ticker_or_failed_call_does_not_stop_a_watchlist(home, monkeypat
 
 def test_ranking_puts_the_best_first():
     def state(p):
-        return {"seconds": 5, "verdict": answer(debate.Verdict, prob_beats_12m=p).model_dump()}
+        return {"seconds": 5, "speeches": [], "verdict": answer(debate.Verdict, prob_beats_12m=p).model_dump()}
     table = debate.ranking([("LOW", state(0.2), ""), ("NONE", None, "x"), ("HIGH", state(0.8), "")])
     assert table.index("HIGH") < table.index("LOW") < table.index("NONE")
 

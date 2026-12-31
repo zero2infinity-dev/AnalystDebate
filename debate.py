@@ -32,10 +32,11 @@ import config
 import factsheet
 import filings
 import page
+import prices
 import score
 from factcheck import Checker
 from models import CHARS_PER_TOKEN, BudgetReached, Claude, connect  # noqa: F401
-from prompts import BASELINE, FOLLOW_UP, HOUSE_RULES, JUDGE, ROLES, ROUNDS, TRIGGER
+from prompts import BASELINE, FOLLOW_UP, HOUSE_RULES, JUDGE, RANGE, ROLES, ROUNDS, TRIGGER
 
 HERE = Path(__file__).parent
 RUNS = HERE / "runs"
@@ -93,7 +94,8 @@ def call(it):
 
 
 def as_text(speeches):
-    return "\n\n".join(f"<speech round=\"{s['round']}\" speaker=\"{s['speaker']}\">\n{s['text']}\n</speech>" for s in speeches)
+    return "\n\n".join(f"<speech round=\"{s['round']}\" speaker=\"{s['speaker']}\">\n{s['text']}\n"
+                       + (f"{prices.line(s['range'])}\n" if s.get("range") else "") + "</speech>" for s in speeches)
 
 
 def new_state(sheet, model, judges=1, baseline=False):
@@ -158,16 +160,38 @@ def debate(sheet, llm, say=print, state=None, save=lambda: None):
         # Each sees only earlier rounds, so nobody gains from going last.
         in_batches(llm, todo, speak, len(shared) + len(so_far) + 1000, "medium")
         for role in ROLES:
-            text = pending[role]
+            text, given = prices.take(pending[role], sheet["price"]) if name == ROUNDS[-1][0] else (pending[role], None)
             flags = checker.check(text)
-            speeches.append({"round": name, "speaker": role, "text": text, "flags": flags})
-            say(f"\n{role.upper()}: {text}")
+            speeches.append({"round": name, "speaker": role, "text": text, "flags": flags, **({"range": given} if given else {})})
+            say(f"\n{role.upper()}: {text}" + (f"\n\n{prices.line(given)}" if given else ""))
             for f in flags:
                 say(f"   ! {f['kind']} {f['detail']}")
         pending.clear()
         save()
 
     fact_sheet = f"<fact_sheet>\n{factsheet.render(sheet)}\n</fact_sheet>"
+    # A closing statement without a "range" entry hasn't been asked yet; None means that asking didn't work.
+    silent = [s for s in speeches if s["round"] == ROUNDS[-1][0] and "range" not in s] if not state["verdict"] else []
+    if silent:
+        say("\n=== Price ranges left out of the closing statements ===")
+        said = as_text(speeches)
+
+        def name_prices(s, allowance):
+            system = [{"type": "text", "text": shared, "cache_control": {"type": "ephemeral"}}, {"type": "text", "text": ROLES[s["speaker"]]}]
+            try:
+                given = llm.ask(system, f"The debate:\n\n{said}\n\n{RANGE.format(price=sheet['price'])}", "medium", prices.PriceRange, allowance).model_dump()
+            except BudgetReached:
+                raise
+            except RuntimeError:  # no usable answer: the debate can go on without it
+                given = None
+            with lock:
+                s["range"] = given if given and prices.sensible(**given, price=sheet["price"]) else None
+                save()
+
+        in_batches(llm, silent, name_prices, len(shared) + len(said) + 2000, "medium")
+        for s in silent:
+            say(f"{s['speaker']}: {prices.line(s['range']) if s['range'] else 'gave no usable prices'}")
+
     if not state["verdict"]:
         say("\n=== Judge ===")
         flags = [f"- {s['speaker']}, {s['round']}: {f['kind']} {f['detail']}" for s in speeches for f in s["flags"]]
@@ -210,6 +234,12 @@ def scores_table(v):
         rows.append(f"| {role} | {s['evidence']} | {s['logic']} | {s['accuracy']} | "
                     f"{s['evidence'] + s['logic'] + s['accuracy']} | {comment} |")
     return "\n".join(rows)
+
+
+def range_table(state):
+    """Markdown for the analysts' price ranges, or nothing."""
+    rows = prices.rows(state)
+    return "\n".join(f"| {' | '.join(r)} |" for r in (prices.HEADS, ("---",) * 3, *rows)) if rows else ""
 
 
 def forecast_lines(sheet, v, baseline=None):
@@ -311,13 +341,17 @@ def transcript(state):
         out.append("**Demo: this company and all its figures are invented.**")
     out += [f"## Verdict: {word}, {confidence:.0%} confidence",
             *forecast_lines(sheet, v, state["baseline"]),
-            v["reasoning"], f"**What would change the judge's mind:** {v['would_change_my_mind']}", scores_table(v), *update_lines(state)]
+            v["reasoning"], f"**What would change the judge's mind:** {v['would_change_my_mind']}", 
+            *([f"## Price ranges\n\n{prices.intro(state)}", range_table(state)] if prices.ranges(state) else []),
+            "## Scores", scores_table(v), *update_lines(state)]
     current = None
     for s in speeches:
         if s["round"] != current:
             current = s["round"]
             out.append(f"## {current}")
         out.append(f"### {s['speaker']}\n\n{s['text']}")
+        if s.get("range"):
+            out.append(f"**{prices.line(s['range'])}**")
         if s["flags"]:
             out.append(flag_lines(s["flags"]))
     if state["follow_ups"]:
@@ -527,6 +561,8 @@ def run_debate(folder, state, llm):
     word, confidence = call(verdict)
     print(f"\nVERDICT: {word}, {confidence:.0%} confidence\n"
           f"{' '.join(forecast_lines(sheet, verdict, state['baseline']))}\n\n{verdict['reasoning']}\n\n{scores_table(verdict)}")
+    if prices.ranges(state):
+        print(f"\n{prices.intro(state)}\n\n{range_table(state)}")
     if state["previous"]:
         print("\n" + "\n\n".join(update_lines(state)))
     print(f"\nWeb page: {folder / 'transcript.html'}\nTranscript: {folder / 'transcript.md'}")
@@ -538,9 +574,10 @@ def run_debate(folder, state, llm):
 def ranking(rows):
     """rows: (ticker, state or None, note). Best forecast first, unfinished ones last."""
     rows = sorted(rows, key=lambda r: -r[1]["verdict"]["prob_beats_12m"] if r[1] else 1)
-    return score.table(["Stock", "Verdict", *(f"{m} months" for m in MONTHS), "Time", "Transcript"], [
-        (ticker, call(state["verdict"])[0], *(f"{state['verdict'][f'prob_beats_{m}m']:.0%}" for m in MONTHS), duration(state["seconds"]) or "", note) if state
-        else (ticker, "Not finished", *("" for _ in MONTHS), "", note) for ticker, state, note in rows])
+    return score.table(["Stock", "Verdict", *(f"{m} months" for m in MONTHS), "Average price range", "Time", "Transcript"], [
+        (ticker, call(state["verdict"])[0], *(f"{state['verdict'][f'prob_beats_{m}m']:.0%}" for m in MONTHS),
+         "${low:,.2f} to ${high:,.2f}".format(**prices.average(state)) if prices.ranges(state) else "", duration(state["seconds"]) or "", note) if state
+        else (ticker, "Not finished", *("" for _ in MONTHS), "", "", note) for ticker, state, note in rows])
 
 
 def run_all(states, failed, llm, fetching=0):

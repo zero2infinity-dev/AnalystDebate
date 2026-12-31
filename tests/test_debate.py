@@ -137,6 +137,9 @@ def test_call(p, word, conf):
     assert debate.call({"prob_beats_12m": p}) == (word, pytest.approx(conf))
 
 
+RANGE = "\nPrice range, next 12 months: low $70, high $110"
+
+
 def test_full_debate_through_the_real_sdk_against_a_stub_server():
     requests = []
     score = {"evidence": 6, "logic": 7, "accuracy": 8, "comment": "Fine | good"}
@@ -148,7 +151,7 @@ def test_full_debate_through_the_real_sdk_against_a_stub_server():
             body = json.loads(self.rfile.read(int(self.headers["content-length"])))
             requests.append(body)
             judge = "format" in body["output_config"]
-            text = json.dumps(verdict) if judge else "Revenue was $5.2B [F6]."
+            text = json.dumps(verdict) if judge else "Revenue was $5.2B [F6]." + RANGE * ("Price range" in body["messages"][0]["content"])
             data = json.dumps({"id": "msg_1", "type": "message", "role": "assistant", "model": body["model"],
                                "content": [{"type": "text", "text": text}], "stop_reason": "end_turn", "stop_sequence": None,
                                "usage": {"input_tokens": 1000, "output_tokens": 100}}).encode()
@@ -210,7 +213,7 @@ VERDICT = json.dumps({**{r: SCORE for r in ("bull", "bear", "quant", "skeptic")}
 
 
 def test_full_debate_on_another_provider():
-    fake = FakeProvider(*[("<think>hmm</think>Revenue was $4.85B [F6].", "stop")] * 16,
+    fake = FakeProvider(*[("<think>hmm</think>Revenue was $4.85B [F6].", "stop")] * 12, *[("Revenue was $4.85B [F6]." + RANGE, "stop")] * 4,
                         ("not json", "stop"), (f"```json\n{VERDICT}\n```", "stop"))
     llm = debate.connect(fake.env)
     speeches, v = debate.debate(SHEET, llm, say=lambda *_: None)

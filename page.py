@@ -7,6 +7,7 @@ import hashlib
 import re
 from html import escape as esc
 
+import prices
 from factsheet import show
 
 FACT = re.compile(r"\bF\d+\b")
@@ -181,7 +182,12 @@ def render(state, word, months, roles, took=None):
         flags = sum(len(s["flags"]) for s in said)
         count = f' <span class="flag">{flags} fact-check flag{"s" * (flags != 1)}</span>' if flags else ""
         rounds += (f'<details{" open" if i == 0 else ""}><summary>{esc(name)}{count}</summary><div class="round">'
-                   + "".join(f"<article><h3>{esc(s['speaker'])}</h3>{speech(s['text'], s['flags'], known)}</article>" for s in said) + "</div></details>")
+                   + "".join(f"<article><h3>{esc(s['speaker'])}</h3>{speech(s['text'], s['flags'], known)}"
+                             + (f"<p><strong>{esc(prices.line(s['range']))}</strong></p>" if s.get("range") else "") + "</article>" for s in said) + "</div></details>")
+
+    priced = ""
+    if prices.ranges(state):
+        priced = f"<h2>What price each analyst expects</h2><p>{esc(prices.intro(state))}</p>{_table(prices.HEADS, prices.rows(state), 'stack')}"
 
     changed = ""
     if state.get("previous"):
@@ -218,6 +224,7 @@ def render(state, word, months, roles, took=None):
 <h2>Why</h2>
 <p>{_inline(v['reasoning'], known)}</p>
 <p><strong>What would change the judge's mind:</strong> {_inline(v['would_change_my_mind'], known)}</p>
+{priced}
 {changed}
 <h2>How the judge scored the speakers</h2>
 {scores}

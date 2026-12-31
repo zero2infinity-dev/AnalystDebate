@@ -1,7 +1,7 @@
 """AI Analyst Debate Club.
 
   python debate.py AAPL                      fetch data, then debate
-  python debate.py AAPL MSFT NVDA            debate each, then rank them
+  python debate.py AAPL,MSFT,NVDA            debate each in turn, then rank them
   python debate.py AAPL --budget 2           stop before spending more than $2 in all
   python debate.py AAPL --peers MSFT,GOOGL   put these companies on the sheet to compare with
   python debate.py AAPL --update             debate it again and show what changed since last time
@@ -608,7 +608,7 @@ def follow_up(folder, question, llm):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("stocks", nargs="*", metavar="STOCK", help="a US ticker, or the path of a saved fact sheet (.json)")
+    ap.add_argument("stocks", nargs="*", metavar="STOCK", help="US tickers, or paths of saved fact sheets (.json), separated by commas or spaces")
     todo = ap.add_argument_group("other things to do")
     todo.add_argument("--resume", metavar="RUN", help="finish a debate that stopped; RUN is its folder in runs/")
     todo.add_argument("--ask", nargs=2, metavar=("RUN", "QUESTION"), help="ask one analyst about a finished debate; name them in the question")
@@ -628,6 +628,7 @@ def main():
     # A Mac's terminal passes a pasted "# comment" on as arguments, so stop reading at the #.
     args = sys.argv[1:]
     a = ap.parse_args(args[:args.index("#")] if "#" in args else args)
+    a.stocks = stock_list(a.stocks)
     if bool(a.stocks) + bool(a.resume) + bool(a.ask) + a.score != 1:
         ap.error("give one of: stocks, --resume, --ask or --score")
     if a.drop and len(a.stocks) != 1:
@@ -657,11 +658,20 @@ def main():
         debate_stocks(a, budget)
 
 
+def stock_list(given):
+    """Tickers and sheet paths, separated by commas, spaces or both, without repeats."""
+    parts = []
+    for text in given:
+        parts += [text] if Path(text).is_file() else text.split(",")  # a file's name can have a comma in it
+    parts = [p.strip() for p in parts if p.strip()]
+    return list(dict.fromkeys(p if p.endswith(".json") else p.upper() for p in parts))
+
+
 def debate_stocks(a, budget):
     llm = None if a.fetch_only else connect()  # before fetching, so bad settings fail at once
     if llm and not llm.prices:
         set_budget(llm, *budget)  # so that a budget that can't be kept fails at once too
-    stocks = list(dict.fromkeys(s if s.endswith(".json") else s.upper() for s in a.stocks))
+    stocks = a.stocks
     states, failed, fetching = [], [], 0.0
     for stock in stocks:
         started = time.monotonic()

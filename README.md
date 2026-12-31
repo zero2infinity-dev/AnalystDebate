@@ -38,9 +38,9 @@ without the gaps in between.
 
 ## Debate a watchlist
 
-    python debate.py AAPL MSFT NVDA --budget 5
+    python debate.py AAPL,MSFT,NVDA --budget 5
 
-The budget covers the whole list. If one stock fails, the others still run. The list ends with a table ranked by the 12-month
+The stocks are debated one after another. Spaces work as well as commas. The budget covers the whole list. If one stock fails, the others still run. The list ends with a table ranked by the 12-month
 forecast, saved as `runs/watchlist-<time>.md`, with the `--resume` command for anything unfinished.
 
 ## Come back to a stock

@@ -375,7 +375,7 @@ def test_follow_ups_need_a_finished_debate(home, monkeypatch):
         run(monkeypatch, FakeLLM(), "--ask", only_run(home)[0], "Bull, why?")
 
 
-@pytest.mark.parametrize("args", [[], ["AAPL", "--score"], ["--score", "--resume", "x"], ["A", "B", "--drop", "F1"]])
+@pytest.mark.parametrize("args", [[], ["AAPL", "--score"], ["--score", "--resume", "x"], ["A", "B", "--drop", "F1"], ["A,B", "--drop", "F1"], [","]])
 def test_commands_that_make_no_sense(monkeypatch, args):
     with pytest.raises(SystemExit):
         run(monkeypatch, FakeLLM(), *args)
@@ -472,3 +472,22 @@ def test_the_time_is_shown_after_ctrl_c_and_after_a_bug(monkeypatch, capsys):
     with pytest.raises(ZeroDivisionError):
         debate.cli()
     assert "Time taken: " in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("given", [["AAPL,tsla,NVDA"], ["AAPL,", "TSLA,", "NVDA"], ["AAPL", "TSLA", "NVDA,aapl"], [" AAPL ,,TSLA, NVDA "]])
+def test_stocks_can_be_separated_by_commas_or_spaces(given):
+    assert debate.stock_list(given) == ["AAPL", "TSLA", "NVDA"]
+
+
+def test_sheet_paths_in_a_list(tmp_path):
+    odd = tmp_path / "a,b.json"
+    odd.write_text("{}")
+    assert debate.stock_list([str(odd), "x/One.json,aapl"]) == [str(odd), "x/One.json", "AAPL"]
+
+
+def test_a_comma_list_runs_in_order_and_is_ranked(home, monkeypatch, capsys):
+    monkeypatch.setattr(factsheet, "fetch", lambda ticker, *_: {**REAL, "ticker": ticker})
+    run(monkeypatch, FakeLLM(), "BBB,AAA")
+    out = capsys.readouterr().out
+    assert out.index("##### BBB #####") < out.index("##### AAA #####") < out.index("# Ranked by")
+    assert len(debate.LOG.read_text().splitlines()) == 2

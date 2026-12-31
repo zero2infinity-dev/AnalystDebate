@@ -150,3 +150,26 @@ All five agents use the same model, and each verdict is logged with its name. Co
 - US-dollar listings only. Banks and foreign filers may have gaps in the SEC accounts.
 - Yahoo sometimes refuses requests. The sheet is then built from what is left, with a warning.
 - The default model is Claude Opus 5.6, which needs 30-day data retention on your API account.
+
+## How LLM sessions and context work
+
+There are no ongoing LLM sessions. Every call starts fresh, and the app sends it everything it needs from the run's saved file, `debate.json`.
+
+**Across rounds**
+- **Analysts** get the fact sheet, which includes quotes from company filings, plus their role and every speech from earlier rounds. The four in a round don't see each other's answers until the next round.
+- **The judge** gets the fact sheet, all 16 speeches, the price ranges and the fact-check flags. The analysts never see the flags.
+- **The comparison forecast** gets only the fact sheet.
+
+**Across tickers**
+
+Nothing carries over except the shared budget. Each stock has its own fact sheet and speeches.
+
+**Picking up a saved debate**
+- `--resume` reloads the saved speeches and makes only the missing calls, on the same model.
+- `--update` starts a new debate on fresh data. The judge is told what the last judge said would change its mind, but not the old forecast.
+- `--ask` sends one analyst the whole debate and any earlier questions, but not the verdict.
+
+**Context size**
+
+Speeches are never trimmed. In the first 16 real debates, the largest judge call was roughly 13,000 to 21,000 tokens. NVIDIA lists
+[up to 1M](https://build.nvidia.com/nvidia/nemotron-3-ultra-550b-a55b/modelcard) for Nemotron 3 Ultra, but gives no figure we could find for its hosted service.

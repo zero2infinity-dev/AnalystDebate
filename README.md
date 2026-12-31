@@ -54,6 +54,13 @@ happened. The new judge isn't shown the old forecast, so that it can't lean on i
 A question goes to the analyst you name, under the same rules and number checks. It is one model call, and the answer is added to
 the end of the transcript. The verdict and the logged forecast stay as they were.
 
+## See every run on one page
+
+    python summary.py --open
+
+This makes `runs/summary.html` from every debate in `runs/`: a table you can sort, the judges' reasons, and what is still unfinished,
+with a link to each debate. Run it again after new debates. If you have used `--score`, it also shows what happened.
+
 ## Check the track record
 
     python debate.py --score              # no model calls
@@ -129,7 +136,7 @@ All five agents use the same model, and each verdict is logged with its name. Co
 - `factcheck.py`: number checks. Flags: `UNSUPPORTED`, `MISCITED`, `UNCITED`, `BAD_CALC`, `UNKNOWN_FACT`.
 - `debate.py`: the commands, the running order, the transcript, saving and resuming.
 - `score.py`: scoring past forecasts.
-- `page.py`: the web page.
+- `page.py`: the web page of one debate. `summary.py`: the page of all of them.
 - `models.py`: the providers, prices and budget.
 
 ## Limits

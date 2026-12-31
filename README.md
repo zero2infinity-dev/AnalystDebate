@@ -3,6 +3,12 @@
 Four Claude agents (bull, bear, quant, skeptic) argue one stock over four rounds. A fifth scores them and forecasts
 whether the stock will beat SPY over 3, 6 and 12 months. Every number is checked against a fact sheet by plain code.
 
+![The verdict page for an invented company: the chance of beating SPY over 3, 6 and 12 months, and why](docs/verdict.png)
+
+![The opening round, with each figure linked to its fact and one unsupported figure flagged](docs/debate.png)
+
+*The page a debate makes, shown with sample text about the invented company in `sheets/demo.json`.*
+
 ## Set up
 
 Needs Python 3.10 or newer (`python3 --version`). From this folder:

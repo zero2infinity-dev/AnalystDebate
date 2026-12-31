@@ -20,10 +20,10 @@ def applied(tmp_path, text, **env):
 
 def test_the_example_works_as_it_comes_and_holds_no_key(tmp_path):
     shutil.copy(ROOT / "config.example.ini", tmp_path / "config.ini")
-    assert config.read(tmp_path / "config.ini") == {"provider": "claude"}
+    assert config.read(tmp_path / "config.ini") == {"provider": "claude", "budget": "1"}
     env = {"ANTHROPIC_API_KEY": "mine", "SEC_CONTACT": "me"}
     config.apply(tmp_path / "config.ini", env)
-    assert env == {"ANTHROPIC_API_KEY": "mine", "SEC_CONTACT": "me"}
+    assert env == {"ANTHROPIC_API_KEY": "mine", "SEC_CONTACT": "me", "DEBATE_BUDGET": "1"}
 
 
 def test_git_ignores_the_real_one():
@@ -108,3 +108,7 @@ def test_nvidia_is_told_how_long_an_answer_may_be():
     with pytest.raises(models.BudgetReached):
         llm.ask("s", "t", "medium", allowance=llm.share())
     assert sent[1]["max_tokens"] < 7000 and llm.spent < llm.limit
+
+
+def test_a_budget_alone_leaves_the_provider_as_it_is(tmp_path):
+    assert applied(tmp_path, "budget = 2", DEBATE_MODEL="x") == {"DEBATE_MODEL": "x", "DEBATE_BUDGET": "2"}

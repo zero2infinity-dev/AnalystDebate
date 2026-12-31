@@ -42,6 +42,7 @@ RUNS = HERE / "runs"
 LOG = HERE / "verdicts.jsonl"
 RESULTS = HERE / "results.jsonl"
 MONTHS = (3, 6, 12)
+DEFAULT_BUDGET = 1.0  # dollars a run, unless --budget or config.ini says otherwise
 
 
 class Score(BaseModel):
@@ -389,39 +390,49 @@ def expected_cost(sheet, llm, options):
 
 
 def dollars(text):
+    """An amount, or infinity for "none"."""
+    if text.strip().lower() == "none":
+        return math.inf
     try:
         value = float(text.strip().lstrip("$"))
     except ValueError:
         value = 0
     if not (value > 0 and math.isfinite(value)):
-        raise argparse.ArgumentTypeError(f"{text!r} is not an amount in dollars, such as 2 or 1.50")
+        raise argparse.ArgumentTypeError(f"{text!r} is not an amount in dollars, such as 2 or 1.50, or none for no limit")
     return value
 
 
-def set_budget(llm, budget, expected, source, ask=None):
-    """Set the most this run may spend. `ask` puts a question to the user; None means nobody is there to answer."""
+def choose_budget(given, env):
+    """--budget, else the one in config.ini, else the default. Returns (dollars, where it came from)."""
+    if given:
+        return given, "from --budget"
+    if env.get("DEBATE_BUDGET"):
+        try:
+            return dollars(env["DEBATE_BUDGET"]), "from config.ini"
+        except argparse.ArgumentTypeError as e:
+            raise RuntimeError(f"budget in config.ini: {e}") from None
+    return DEFAULT_BUDGET, "the default"
+
+
+def set_budget(llm, budget, origin, expected=None, source=None):
+    """Set the most this run may spend, and say so."""
     if not llm.prices:
-        if budget:
+        if origin != "the default" and budget != math.inf:
             raise RuntimeError(f"No prices known for {llm.model}, so a budget can't be kept. "
-                               "Set price_input and price_output in config.ini (or DEBATE_PRICE_INPUT and DEBATE_PRICE_OUTPUT), in dollars per million tokens.")
+                               "Set price_input and price_output in config.ini (or DEBATE_PRICE_INPUT and DEBATE_PRICE_OUTPUT), "
+                               "in dollars per million tokens. Use 0 if it's free, or a budget of none for no limit.")
+        print(f"No budget: prices for {llm.model} aren't known. Set price_input and price_output in config.ini to have one.")
         return
     if expected is not None:
         print(f"Expected cost: about ${expected:.2f} ({source})")
-    while budget is None and ask:
-        answer = ask("Budget in dollars (Enter for no limit): ").strip()
-        if not answer:
-            break
-        try:
-            budget = dollars(answer)
-        except argparse.ArgumentTypeError as e:
-            print(e)
-    llm.limit = None if budget is None else llm.spent + budget
-    if budget is not None and expected is not None and budget < expected:
-        warning = f"${budget:.2f} will probably not cover this. It would stop part way, and you could resume it later."
-        if not ask:
-            print(f"warning: {warning}", file=sys.stderr)
-        elif not ask(f"{warning} Go on? [y/N] ").strip().lower().startswith("y"):
-            sys.exit("Nothing was spent.")
+    if budget == math.inf:
+        llm.limit = None
+        print(f"Budget: no limit ({origin})")
+        return
+    llm.limit = llm.spent + budget
+    print(f"Budget: ${budget:.2f} ({origin})")
+    if expected is not None and budget < expected:
+        print("warning: that may not cover it. If it runs out, what is finished is saved and you can resume.", file=sys.stderr)
 
 
 def load_sheet(stock, peers="", read_filings=True):
@@ -598,8 +609,8 @@ def main():
     todo.add_argument("--ask", nargs=2, metavar=("RUN", "QUESTION"), help="ask one analyst about a finished debate; name them in the question")
     todo.add_argument("--score", action="store_true", help="check past forecasts against what happened; costs nothing")
     money = ap.add_argument_group("cost")
-    money.add_argument("--budget", type=dollars, metavar="DOLLARS", help="the most to spend in all; you are asked if you leave it out")
-    money.add_argument("--yes", action="store_true", help="ask nothing")
+    money.add_argument("--budget", type=dollars, metavar="DOLLARS", 
+                       help=f"the most to spend in all, or none for no limit (default: budget in config.ini, or {DEFAULT_BUDGET:g})")
     money.add_argument("--judges", type=int, choices=range(1, 6), default=1, metavar="N",
                        help="ask 1 to 5 judges and average their forecasts, to see how settled the verdict is")
     money.add_argument("--no-baseline", action="store_true", help="skip the extra forecast made without the debate")
@@ -617,7 +628,7 @@ def main():
     if a.drop and len(a.stocks) != 1:
         ap.error("--drop works on one stock at a time, because fact IDs differ between sheets")
     config.apply(HERE / "config.ini", os.environ)
-    ask = input if sys.stdin.isatty() and not a.yes else None
+    budget = choose_budget(a.budget, os.environ)
 
     if a.score:
         record = score.report(*score.score(score.read(LOG), RESULTS))
@@ -625,8 +636,7 @@ def main():
         print(record)
     elif a.ask:
         folder, llm = find_run(a.ask[0]), connect()
-        if a.budget:
-            set_budget(llm, a.budget, None, None)
+        set_budget(llm, *budget)
         follow_up(folder, a.ask[1].strip(), llm)
     elif a.resume:
         folder = find_run(a.resume)
@@ -636,16 +646,16 @@ def main():
             if llm.model != state["model"]:
                 raise RuntimeError(f"This debate was started with {state['model']}, not {llm.model}. "
                                    "Change the model settings back to finish it.")
-            set_budget(llm, a.budget, None, None, ask)
+            set_budget(llm, *budget)
         run_debate(folder, state, llm)
     else:
-        debate_stocks(a, ask)
+        debate_stocks(a, budget)
 
 
-def debate_stocks(a, ask):
+def debate_stocks(a, budget):
     llm = None if a.fetch_only else connect()  # before fetching, so bad settings fail at once
-    if llm and a.budget and not llm.prices:
-        set_budget(llm, a.budget, None, None)
+    if llm and not llm.prices:
+        set_budget(llm, *budget)  # so that a budget that can't be kept fails at once too
     stocks = list(dict.fromkeys(s if s.endswith(".json") else s.upper() for s in a.stocks))
     states, failed, fetching = [], [], 0.0
     for stock in stocks:
@@ -668,7 +678,7 @@ def debate_stocks(a, ask):
                 print("Quotes will be picked from: " + ", ".join(f"{d['form']} filed {d['filed']}" for d in sheet["documents"]))
             continue
         state = new_state(sheet, llm.model, a.judges, not a.no_baseline)
-        state["seconds"] = round(time.monotonic() - started, 1)  # fetching counts, waiting for an answer about the budget doesn't
+        state["seconds"] = round(time.monotonic() - started, 1)  # fetching counts too
         fetching += state["seconds"]
         if a.update:
             state["previous"] = previous_run(sheet)
@@ -680,12 +690,11 @@ def debate_stocks(a, ask):
     if not states:
         raise LookupError("none of these stocks could be looked up")
 
-    expected, source = None, None
     if llm.prices:
         costs = [expected_cost(state["sheet"], llm, state["options"]) for state in states]
         expected = sum(cost for cost, _ in costs)
         source = costs[0][1] if len(states) == 1 else f"for {len(states)} debates"
-    set_budget(llm, a.budget, expected, source, ask)
+        set_budget(llm, *budget, expected, source)
     if len(stocks) == 1:
         run_debate(new_folder(states[0]["sheet"]["ticker"]), states[0], llm)
     else:

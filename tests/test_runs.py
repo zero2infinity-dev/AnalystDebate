@@ -58,8 +58,12 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
-def run(monkeypatch, llm, *args):
+def run(monkeypatch, llm, *args, budget="none"):
+    """Runs the command, with no budget unless the test is about budgets."""
+    if budget and "--budget" not in args and llm.prices:
+        args = ("--budget", budget, *args)
     monkeypatch.setattr(debate, "connect", lambda: llm)
+    monkeypatch.setattr(debate.os, "environ", {})
     monkeypatch.setattr(sys, "argv", ["debate.py", *map(str, args)])
     debate.main()
 
@@ -126,27 +130,42 @@ def test_the_budget_stops_the_run_and_the_rest_can_be_resumed(home, monkeypatch)
     assert only_run(home)[1]["verdict"]
 
 
-def test_the_user_is_asked_for_a_budget(capsys):
-    llm, replies = FakeLLM(), iter(["lots", "$3"])
-    debate.set_budget(llm, None, 1.2, "a guess", lambda q: next(replies))
-    assert llm.limit == 3
-    out = capsys.readouterr().out
-    assert "about $1.20" in out and "not an amount" in out
-    debate.set_budget(llm, None, 1.2, "a guess", lambda q: "")
-    assert llm.limit is None
+def test_where_the_budget_comes_from():
+    assert debate.choose_budget(None, {}) == (1, "the default")
+    assert debate.choose_budget(None, {"DEBATE_BUDGET": "$2.50"}) == (2.5, "from config.ini")
+    assert debate.choose_budget(3, {"DEBATE_BUDGET": "2.50"}) == (3, "from --budget")
+    with pytest.raises(RuntimeError, match="budget in config.ini: 'lots'"):
+        debate.choose_budget(None, {"DEBATE_BUDGET": "lots"})
 
 
-def test_a_budget_below_the_expected_cost_asks_before_spending():
-    with pytest.raises(SystemExit, match="Nothing was spent"):
-        debate.set_budget(FakeLLM(), 0.5, 1.2, "a guess", lambda q: "")
+def test_the_budget_is_shown_and_never_asked_for(monkeypatch, capsys):
+    monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("asked a question"))
     llm = FakeLLM()
-    debate.set_budget(llm, 0.5, 1.2, "a guess", lambda q: "y")
-    assert llm.limit == 0.5
+    debate.set_budget(llm, 1, "the default", 1.2, "a guess")
+    said = capsys.readouterr()
+    assert llm.limit == 1 and "about $1.20" in said.out and "Budget: $1.00 (the default)" in said.out and "may not cover it" in said.err
+    debate.set_budget(llm, debate.dollars("none"), "from --budget", 1.2, "a guess")
+    assert llm.limit is None and "no limit" in capsys.readouterr().out
 
 
-def test_a_budget_needs_known_prices():
-    with pytest.raises(RuntimeError, match="DEBATE_PRICE_INPUT"):
-        debate.set_budget(FakeLLM(prices=None), 2, None, None)
+def test_one_dollar_is_the_limit_when_nothing_is_set(home, monkeypatch):
+    with pytest.raises(models.BudgetReached):
+        run(monkeypatch, FakeLLM(), sheet_file(home), budget=None)
+    assert only_run(home)[1]["cost"] <= 1
+
+
+def test_the_budget_in_the_config_file_is_used(home, monkeypatch, capsys):
+    (home / "config.ini").write_text("[debate]\nbudget = 5\n")
+    run(monkeypatch, FakeLLM(), sheet_file(home), budget=None)
+    assert only_run(home)[1]["verdict"] and "Budget: $5.00 (from config.ini)" in capsys.readouterr().out
+
+
+def test_a_model_without_prices(home, monkeypatch, capsys):
+    llm = FakeLLM(prices=None)
+    with pytest.raises(RuntimeError, match="price_input"):
+        debate.set_budget(llm, 2, "from config.ini")
+    run(monkeypatch, llm, sheet_file(home), budget=None)  # the default is no reason to refuse
+    assert capsys.readouterr().out.count("No budget: prices for fake aren't known") == 1 and only_run(home)[1]["verdict"]
 
 
 @pytest.mark.parametrize("text", ["0", "-1", "nan", "inf", "two"])

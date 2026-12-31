@@ -11,7 +11,7 @@ PROVIDERS = {
     "nvidia": models.NVIDIA_URL,
     "ollama": "http://localhost:11434/v1",
 }
-SETTINGS = ("provider", "base_url", "model", "key", "sec_contact", "price_input", "price_output")
+SETTINGS = ("provider", "base_url", "model", "key", "sec_contact", "price_input", "price_output", "budget")
 
 
 def read(path):
@@ -39,7 +39,10 @@ def apply(path, env):
     given = read(path)
     if "sec_contact" in given:
         env["SEC_CONTACT"] = given["sec_contact"]
-    if not set(given) - {"sec_contact"}:
+    env.pop("DEBATE_BUDGET", None)
+    if "budget" in given:
+        env["DEBATE_BUDGET"] = given["budget"]
+    if not set(given) - {"sec_contact", "budget"}:
         return
     provider = given.get("provider", "claude")
     base_url = provider if provider.startswith(("https://", "http://")) else PROVIDERS.get(provider.lower(), "")

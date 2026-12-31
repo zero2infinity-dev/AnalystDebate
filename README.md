@@ -34,7 +34,7 @@ Each debate is up to 19 model calls: one to pick quotes from filings, 16 speeche
 fact sheet alone, to compare with. `--no-baseline` skips that last one. `--judges 3` asks three judges, averages their forecasts and shows how far apart they were.
 
 The time taken is shown at the end and saved with the run. It covers fetching the data and the debate, added up over every `--resume`,
-without the gaps in between or the wait for your answer about the budget.
+without the gaps in between.
 
 ## Debate a watchlist
 
@@ -64,10 +64,11 @@ forecasts came true, by model and period, and whether the debate beat the fact s
 
 ## Set a budget
 
-Before a debate starts, the app shows what it expects to cost and asks for a budget. Or give one up front:
+Every run has a spending limit: `--budget` if you give it, else `budget` in `config.ini`, else $1. The expected cost and the limit are
+shown before the debate starts.
 
     python debate.py AAPL --budget 2      # stop before spending more than $2
-    python debate.py AAPL --yes           # ask nothing, no limit
+    python debate.py AAPL --budget none   # no limit
 
 - If the budget runs out, the debate stops and what was finished is kept. Carry on with `python debate.py --resume <run folder>`;
   `--budget` then covers only what is still to be spent.

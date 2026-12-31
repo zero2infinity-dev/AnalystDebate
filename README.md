@@ -5,10 +5,21 @@ whether the stock will beat SPY over 3, 6 and 12 months. Every number is checked
 
 ## Set up
 
-    python3 -m venv .venv && . .venv/bin/activate
+Needs Python 3.10 or newer (`python3 --version`). From this folder:
+
+    python3 -m venv .venv
+    source .venv/bin/activate
     pip install -r requirements.txt
-    ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
-    export SEC_CONTACT=you@example.com   # sent to the SEC, which refuses anonymous clients
+
+Then sign in with `ant auth login` ([ant CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart)), or set an API key:
+
+    export ANTHROPIC_API_KEY=your-key
+
+The SEC refuses anonymous clients, so give it a contact address:
+
+    export SEC_CONTACT=you@example.com
+
+In a new terminal window, activate the environment and set the variables again. The app does not read a `.env` file.
 
 ## Run
 

@@ -133,7 +133,7 @@ All five agents use the same model, and each verdict is logged with its name. Co
 - `prompts.py`: the characters, house rules, rounds, judge and follow-up questions.
 - `factsheet.py`: what goes on the sheet.
 - `filings.py`: what is read from filings, and how quotes are picked and checked.
-- `factcheck.py`: number checks. Flags: `UNSUPPORTED`, `MISCITED`, `UNCITED`, `BAD_CALC`, `UNKNOWN_FACT`.
+- `factcheck.py`: number checks. Flags: `UNSUPPORTED`, `MISCITED`, `UNCITED`, `BAD_CALC`, `UNKNOWN_FACT`. It reads sums in many forms, with or without `= result` or `billion`.
 - `debate.py`: the commands, the running order, the transcript, saving and resuming.
 - `score.py`: scoring past forecasts.
 - `page.py`: the web page of one debate. `summary.py`: the page of all of them.

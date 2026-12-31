@@ -168,7 +168,7 @@ def render(runs, broken, results, now):
     if done:
         parts.append(f"<h2>Every verdict</h2><p>The percentages are the chance of beating {esc(benchmarks)}. "
                      f"Choose a heading to sort by it, or a stock to read its debate.</p><p>A flag means code could not match a figure to the fact sheet. "
-                     f"Sums written in another form set it off too, so it is a reason to look, not a count of mistakes.</p>{all_table(done, outcomes)}")
+                     f"It is a reason to look, not proof of a mistake. Debates run before 31 December 2026 at midday have many false ones.</p>{all_table(done, outcomes)}")
     if unfinished:
         rows = "".join(f"<tr><th scope=\"row\">{esc(s['sheet']['ticker'])}</th><td data-l=\"Model\">{esc(str(s['model']))}</td>"
                        f"<td data-l=\"Got as far as\">{len(s['speeches']) + len(s['pending'])} of {len(debate.ROUNDS) * len(debate.ROLES)} speeches</td>"

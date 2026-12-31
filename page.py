@@ -87,9 +87,9 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') hide(); });
 def _inline(text, known):
     """Escape a run of text, link its fact IDs and set its sums in a quieter colour."""
     out = []
-    for part in re.split(r"(\[calc:[^\]]*\])", text):
+    for part in re.split(r"(\[[^\[\]]*\bcalc:[^\[\]]*\])", text):
         html = FACT.sub(lambda m: f'<a class="fact" href="#{m[0]}">{m[0]}</a>' if m[0] in known else m[0], esc(part))
-        out.append(f'<span class="calc">{html}</span>' if part.startswith("[calc:") else html)
+        out.append(f'<span class="calc">{html}</span>' if part.startswith("[") and "calc:" in part else html)
     return "".join(out)
 
 

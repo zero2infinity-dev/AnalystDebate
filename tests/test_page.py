@@ -61,3 +61,8 @@ def test_no_words_are_lost(text):
 
 def test_flags_from_older_debates_are_still_shown():
     assert "$5.2B: not on" in page.speech("Revenue was $5.2B.", [{"kind": "UNSUPPORTED", "detail": "$5.2B: not on the sheet"}], set())
+
+
+def test_a_sum_with_facts_in_its_bracket_is_set_as_a_sum():
+    out = page._inline("Up 12.5% [F6, F7; calc: 4.85 / 4.31 = 1.125].", {"F6"})
+    assert '<span class="calc">[<a class="fact" href="#F6">F6</a>, F7; calc: 4.85 / 4.31 = 1.125]</span>.' in out

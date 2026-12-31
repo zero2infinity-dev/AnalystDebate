@@ -37,8 +37,42 @@ def kinds(*speeches):
     "Free cash flow: [calc: $905M − $310M = $595M] [F11][F12].",
 ])
 def test_good_numbers_pass(text):
-    # "4.85 / 4.31" drops the B, so its inputs are not on the sheet as written
-    assert kinds(text) == (["UNSUPPORTED", "UNSUPPORTED"] if "4.85 / 4.31" in text else [])
+    assert kinds(text) == []
+
+
+# Ways the Nemotron models wrote correct sums in real debates.
+@pytest.mark.parametrize("text", [
+    "Sales grew 12.5% [F6, F7; calc: (4.85 - 4.31) / 4.31 = 0.125].",
+    "Sales grew 12.5% [calc: (4.85-4.31)/4.31; F6, F7].",
+    "Sales are 1.13× last year's [calc: 4.85/4.31] [F6][F7].",
+    "Sales are up 13% [calc: 4.85B / 4.31B = 1.125] [F6][F7].",
+    "Free cash flow was $595M [calc: 905−310=595; F11, F12].",
+    "Free cash flow was $595M [calc: 905\u202f‑\u202f310 = 595 using F11 and F12].",
+    "Cash was 12% of sales [calc: 905 - 310 = 595; 595M / 4.85B = 0.1227] [F6, F11‑F12].",
+    "Revenue was $4,850 million [F6].",
+    "Revenue ran from $4.31-4.85 billion [F6–F7].",
+    "Growth over two years was 6.1% a year [calc: (4.85/4.31)^(1/2)-1 = 0.0608] [F6][F7].",
+])
+def test_other_ways_to_write_a_right_sum_pass(text):
+    assert kinds(text) == []
+
+
+@pytest.mark.parametrize("text, kind", [
+    ("Sales grew 15.5% [calc: (4.85-4.31)/4.31; F6, F7].", "UNSUPPORTED"),  # the sum gives 12.5%
+    ("Sales grew [F6, F7; calc: (4.85 - 4.31) / 4.31 = 0.155].", "BAD_CALC"),
+    ("Sales grew [calc: (4.95-4.31)/4.31; F6, F7].", "UNSUPPORTED"),  # 4.95 is not on the sheet
+    ("The ratio is [calc: 4.85 / 905 = 0.0054; F6, F11].", "BAD_CALC"),  # billions over millions
+    ("Free cash flow was $595B [calc: 905 - 310 = 595; F11, F12].", "UNSUPPORTED"),
+    ("Growth [calc: 9 ** 9 ** 9 = 1].", "BAD_CALC"),
+    ("Backlog is strong [F6-F99].", "UNKNOWN_FACT"),
+    ("Growth [calc: soon].", None),
+])
+def test_other_ways_to_write_a_wrong_sum_are_flagged(text, kind):
+    assert set(kinds(text)) == ({kind} if kind else set())
+
+
+def test_growth_implied_by_a_ratio_counts_only_beside_the_sum():
+    assert kinds("Up 13% [calc: 4.85B / 4.31B = 1.125] [F6][F7].", "It rose 13%.") == ["UNSUPPORTED"]
 
 
 @pytest.mark.parametrize("text, kind", [
